@@ -30,6 +30,7 @@ class FAISSIndexManager:
         self.numpy_embeddings = None
         self.manifest = {}
         self.app_id = None
+        self.index_metadata = {}
         self.index_dir = self.base_dir
         self.index_path = self.index_dir / "index.faiss"
         self.manifest_path = self.index_dir / "manifest.json"
@@ -45,6 +46,7 @@ class FAISSIndexManager:
         self.index = None
         self.numpy_embeddings = None
         self.manifest = {}
+        self.index_metadata = {}
 
     def build_and_save(self, documents: list, app_id: str = "default"):
         self._activate_app(app_id)
@@ -77,8 +79,19 @@ class FAISSIndexManager:
             raise ValueError("Embedding output shape does not match indexed text chunks.")
 
         self.manifest = {str(i): item for i, item in enumerate(chunk_metadata)}
+        self.index_metadata = {
+            "embedding_model_id": self.embedder.model_id,
+            "embedding_mode": self.embedder.mode,
+            "vector_dimension": int(vectors.shape[1]),
+            "normalized": True,
+            "app_id": self.app_id,
+        }
+        manifest_payload = {
+            "index_metadata": self.index_metadata,
+            "chunks": self.manifest,
+        }
         with open(self.manifest_path, "w", encoding="utf-8") as manifest_file:
-            json.dump(self.manifest, manifest_file, indent=2)
+            json.dump(manifest_payload, manifest_file, indent=2)
 
         if FAISS_AVAILABLE:
             self.index = faiss.IndexFlatIP(vectors.shape[1])
@@ -96,7 +109,26 @@ class FAISSIndexManager:
         if not self.manifest_path.exists():
             return False
         with open(self.manifest_path, "r", encoding="utf-8") as manifest_file:
-            self.manifest = json.load(manifest_file)
+            manifest_payload = json.load(manifest_file)
+        # Legacy manifests have no embedding provenance and cannot be trusted
+        # for semantic similarity; require a fresh rebuild.
+        if "chunks" not in manifest_payload or "index_metadata" not in manifest_payload:
+            self.manifest = {}
+            raise ValueError(
+                f"Index for '{self.app_id}' has no embedding provenance. Rebuild it."
+            )
+        self.index_metadata = manifest_payload["index_metadata"]
+        if self.index_metadata.get("embedding_model_id") != self.embedder.model_id:
+            self.manifest = {}
+            raise ValueError(
+                f"Index embedding model ({self.index_metadata.get('embedding_model_id')}) "
+                f"does not match runtime embedding model ({self.embedder.model_id}). "
+                "Rebuild the index with the current model."
+            )
+        if self.index_metadata.get("embedding_mode") != self.embedder.mode:
+            self.manifest = {}
+            raise ValueError("Index embedding mode does not match runtime mode. Rebuild the index.")
+        self.manifest = manifest_payload["chunks"]
 
         if FAISS_AVAILABLE and self.index_path.exists():
             self.index = faiss.read_index(str(self.index_path))
@@ -113,8 +145,7 @@ class FAISSIndexManager:
         if not self.manifest and not self.load(app_id):
             return []
 
-        from app.config import MOCK_ML
-        if MOCK_ML:
+        if self.embedder.mode != "semantic":
             query_tokens = set(re.findall(r"\b\w{3,}\b", query.lower()))
             results = []
             for meta in self.manifest.values():

@@ -167,7 +167,9 @@ class PlatformOrchestrator:
             verification_results=verification_results,
             overall_risk=overall_risk,
             severity=severity,
-            action_validation=action_res
+            action_validation=action_res,
+            model_confidence=confidence,
+            model_dominant_risks=dominant_risks,
         )
         
         # 6. Re-run flow if output is modified
@@ -244,7 +246,9 @@ class PlatformOrchestrator:
                 verification_results=m_verification_results,
                 overall_risk=m_overall_risk,
                 severity=m_severity,
-                action_validation=action_res
+                action_validation=action_res,
+                model_confidence=m_confidence,
+                model_dominant_risks=m_dominant_risks,
             )
             # Make sure it keeps the redacted text and decision code is MODIFY if rewrite is safe
             final_decision.modified_response = decision_record.modified_response

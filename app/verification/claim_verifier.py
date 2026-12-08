@@ -116,21 +116,26 @@ class ClaimVerifier:
                 retrieval_status="NONE",
                 verdict="UNKNOWN",
                 confidence=0.5,
+                verification_method="no_evidence",
             )
 
         pipe = get_pipeline()
         results = []
+        methods = set()
         for chunk in evidence_list:
             if pipe in ("MOCK", "MOCK_FALLBACK"):
                 verdict, confidence = self._mock_verify_pair(claim, chunk.text)
+                methods.add("mock_heuristic" if pipe == "MOCK" else "heuristic_fallback")
             else:
                 try:
                     verdict, confidence = self._classify_with_model(pipe, claim, chunk.text)
+                    methods.add("nli_model")
                 except Exception as exc:
                     # Keep the fallback explicit and conservative; never report it as model inference.
                     print(f"Warning: NLI inference failed; using heuristic fallback: {exc}")
                     verdict, confidence = self._mock_verify_pair(claim, chunk.text)
                     confidence = min(confidence, 0.60)
+                    methods.add("heuristic_fallback")
             results.append((verdict, confidence, chunk))
 
         contradictions = [item for item in results if item[0] == "CONTRADICTED"]
@@ -151,6 +156,7 @@ class ClaimVerifier:
             retrieval_status="FOUND",
             verdict=verdict,
             confidence=confidence,
+            verification_method=(next(iter(methods)) if len(methods) == 1 else "mixed"),
         )
 
 

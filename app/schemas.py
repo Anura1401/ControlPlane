@@ -64,6 +64,7 @@ class ClaimVerificationResult(BaseModel):
     retrieval_status: str
     verdict: str
     confidence: float
+    verification_method: str = "unknown"
 
 class FinalDecision(BaseModel):
     request_id: str

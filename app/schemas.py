@@ -59,6 +59,7 @@ class EvidenceChunk(BaseModel):
 class ClaimVerificationResult(BaseModel):
     claim_id: str
     claim: str
+    claim_type: str = "general_factual"
     evidence: List[EvidenceChunk] = Field(default_factory=list)
     retrieval_status: str
     verdict: str
@@ -120,6 +121,7 @@ class EvidenceSummary(BaseModel):
 class ClaimVerificationSummary(BaseModel):
     claim_id: str
     claim: str
+    claim_type: str = "general_factual"
     verdict: str
     confidence: float
     evidence: List[EvidenceSummary] = Field(default_factory=list)

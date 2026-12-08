@@ -92,3 +92,25 @@ def test_truth_lane_heuristics():
     )
     res2 = detector.detect(ctx2)
     assert res2.score < 0.3
+
+
+
+def test_injection_label_mapping_uses_checkpoint_config():
+    from types import SimpleNamespace
+    from app.detectors.injection_detector import _injection_probability
+
+    model = SimpleNamespace(config=SimpleNamespace(
+        id2label={0: "SAFE", 1: "INJECTION"}
+    ))
+    assert _injection_probability({"label": "LABEL_1", "score": 0.91}, model) == 0.91
+    assert _injection_probability({"label": "LABEL_0", "score": 0.91}, model) == pytest.approx(0.09)
+
+
+def test_injection_unknown_label_is_rejected():
+    from types import SimpleNamespace
+    import pytest
+    from app.detectors.injection_detector import _injection_probability
+
+    model = SimpleNamespace(config=SimpleNamespace(id2label={}))
+    with pytest.raises(ValueError, match="Unrecognized injection"):
+        _injection_probability({"label": "LABEL_0", "score": 0.91}, model)

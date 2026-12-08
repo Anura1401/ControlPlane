@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 import yaml
 from sklearn.metrics import accuracy_score, classification_report, f1_score
-from sklearn.model_selection import train_test_split
+from sklearn.model_selection import GroupShuffleSplit
 
 LABEL_ALIASES = {
     "CONTRADICTED": ("contradiction", "contradicted", "refuted"),
@@ -81,12 +81,31 @@ def main():
     if min(label_names.count(name) for name in LABEL_ALIASES) < 2:
         raise ValueError("Need at least two examples of each NLI class.")
 
-    train_rows, val_rows = train_test_split(
-        rows,
-        test_size=float(config.get("validation_split", 0.15)),
+    # Multiple generated claims share the same evidence sentence. Splitting
+    # randomly leaks near-identical templates across train and validation.
+    # Keep all claims derived from one evidence fact in the same split.
+    groups = [row[0] for row in rows]
+    splitter = GroupShuffleSplit(
+        n_splits=1,
+        test_size=float(config.get("validation_split", 0.25)),
         random_state=seed,
-        stratify=label_names,
     )
+    train_indices, val_indices = next(
+        splitter.split(np.zeros(len(rows)), label_names, groups=groups)
+    )
+    train_rows = [rows[index] for index in train_indices]
+    val_rows = [rows[index] for index in val_indices]
+    train_group_ids = {groups[index] for index in train_indices}
+    val_group_ids = {groups[index] for index in val_indices}
+    if train_group_ids.intersection(val_group_ids):
+        raise RuntimeError("Evidence-group leakage detected between train and validation.")
+    if set(row[2] for row in train_rows) != set(LABEL_ALIASES) or set(
+        row[2] for row in val_rows
+    ) != set(LABEL_ALIASES):
+        raise ValueError(
+            "Evidence-group split did not retain all three NLI labels in both sets. "
+            "Add more distinct evidence groups or adjust validation_split."
+        )
     train_evidence, train_claim, train_names = zip(*train_rows)
     val_evidence, val_claim, val_names = zip(*val_rows)
 

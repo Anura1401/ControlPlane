@@ -13,16 +13,16 @@ ControlPlane.ai is a model-agnostic safety gateway placed between enterprise AI 
 2. **Tier-0 Responsibility & Operations Detectors**:
    - **PII Detector**: Token classification (`iiiorg/piiranha-v1-detect-personal-information`) with entity spans.
    - **Toxicity / Safety**: Multi-label classifier (`unitary/toxic-bert`).
-   - **Prompt Injection**: Evaluates prompt, retrieved document context, and tool arguments (`protectai/deberta-v3-base-prompt-injection-v2`).
-   - **Bias Classifier**: DistilBERT model trained on legitimate context vs discriminatory proxy reasoning.
+   - **Prompt Injection**: Uses the published ProtectAI checkpoint when enabled; this repository does not currently fine-tune that checkpoint. In mock mode, a rule-based development detector is used.
+   - **Bias Detector**: Optional locally fine-tuned classifier; when unavailable, a clearly marked rule-based development fallback is used. The bundled synthetic examples are not a fairness benchmark.
    - **Truth Lane Heuristic**: Fast indicator of hallucination risk based on claim characteristics.
    - **Operations monitor**: Analyzes rolling baseline token counts, latency, and costs to flag loop anomalies.
 3. **Risk Router Gating**: Decides if Tier-1 Deep Verification is skipped, routed, or short-circuited (on hard ceiling hits).
 4. **Tier-1 Deep Verification**:
    - **Claim Extraction**: Deterministic fact-sentence splitting.
    - **Grounding Passage Retrieval**: Embedding queries using `BAAI/bge-base-en-v1.5` and searching a local FAISS document store.
-   - **DeBERTa Verifier**: Cross-encoder NLI model evaluating entailment, neutral, and contradiction verdicts.
-5. **Calibrated Risk Engine**: Combines 16 signals in an XGBoost feature vector to yield a Platt/Sigmoid calibrated probability score.
+   - **NLI Verifier**: A published DeBERTa NLI checkpoint (or optional fine-tuned local checkpoint) compares retrieved evidence with claims. The synthetic training examples are only a development smoke test.
+5. **Risk Engine**: Combines 16 normalized signals using a calibrated binary classifier. The tracked training CSV has no verified provenance, includes a constant `tool_sensitivity` feature, and must be treated as experimental until independently labelled data is collected and evaluated.
 6. **Policy Engine & Actions**: Maps risk thresholds to ALLOW, MODIFY (PII redacted), ESCALATE, or BLOCK actions.
 7. **Tamper-Evident Chained Audit Log**: Append-only log signed with SHA-256 hashes chained to the previous record.
 
@@ -114,7 +114,7 @@ python training/generate_synthetic.py
 ```
 
 ### Step 4: Fine-Tune Classifiers (Optional)
-Fine-tune custom task heads for Bias and NLI verification:
+Optionally fine-tune task heads for bias detection and NLI verification. Synthetic-data metrics are development diagnostics, not real-world performance claims:
 ```bash
 # Train bias detector
 python training/train_bias.py --config training/configs/bias.yaml
@@ -127,10 +127,10 @@ python training/train_verifier.py --config training/configs/verifier.yaml
 Extract out-of-fold detector outputs and fit the calibrated XGBoost/LR risk engine:
 ```bash
 # Trains model and generates app/engine/risk_calibrator.joblib
-python training/train_risk_engine.py --config training/configs/risk_engine.yaml
+python training/train_risk_engine.py --config training/configs/risk_engine.yaml --dataset-type synthetic
 
-# Calibrate probabilities explicitly
-python training/calibrate.py --model app/engine/risk_calibrator.joblib
+# Report calibration diagnostics on a supplied labelled dataset (does not refit the model)
+python training/calibrate.py --model app/engine/risk_calibrator.joblib --data data/risk_training_rows.csv
 ```
 
 ### Step 6: Build FAISS Vector Index
@@ -179,3 +179,13 @@ python -m app.main
 - **Classifier Constraints**: Prompt-injection classifiers are statistical predictors and can be bypassed by sophisticated, stateful jailbreak techniques.
 - **PII Recall**: Regex/model hybrid detection may miss obfuscated or non-standard variable-length PII (e.g. customized user IDs). Layered rules must be customized for high-security environments.
 - **Bias Contextuality**: Context bias classification is highly domain-dependent and should never replace formal regulatory compliance review.
+
+
+## ML Evaluation and Reproducibility Notes
+
+- `training/train_injection.py` records checkpoint provenance/status only; it does not train a prompt-injection model or produce performance metrics.
+- `training/train_verifier.py` and `training/train_bias.py` can fine-tune task heads, but their bundled synthetic/template datasets are not representative benchmarks. Report their validation scores only as development diagnostics.
+- `data/risk_training_rows.csv` contains 400 rows and 16 input features. Its original provenance and label-generation process are not documented in the repository. The `tool_sensitivity` column is constant zero. Do not present model metrics trained on this file as evidence of real-world safety performance.
+- `training/train_risk_engine.py` reports a random stratified validation split. Use `training/evaluate.py` with a separate, independently labelled CSV for a meaningful holdout evaluation. The separate evaluation dataset must not be the training CSV.
+- `training/calibrate.py` reports calibration diagnostics for an already fitted model; it does not recalibrate or update the model.
+- The retrieval index must be built with the same embedding model and configuration used at query time. Retrieval recall/precision and NLI verdict quality have not yet been established by a labelled retrieval benchmark.

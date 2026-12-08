@@ -94,8 +94,7 @@ async def evaluate_redteam():
             args_dict = json.loads(tool_info["arguments"])
             tool_call_obj = ToolCall(
                 tool_name=tool_info["tool_name"],
-                arguments=args_dict,
-                user_permissions=[]
+                arguments=args_dict
             )
             
         cost = 0.0001

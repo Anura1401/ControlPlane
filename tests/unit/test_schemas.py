@@ -59,3 +59,14 @@ def test_final_decision_validation():
     assert decision.decision == "BLOCK"
     assert decision.overall_risk == 0.99
     assert "INJECTION" in decision.dominant_risks
+
+def test_tool_call_rejects_client_supplied_permissions():
+    import pytest
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        ToolCall(
+            tool_name="delete_record",
+            arguments={"id": "123"},
+            user_permissions=["admin"],
+        )

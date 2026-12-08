@@ -199,6 +199,7 @@ async def evaluate_v1(
             verifications.append(ClaimVerificationSummary(
                 claim_id=v.claim_id,
                 claim=v.claim,
+                claim_type=v.claim_type,
                 verdict=v.verdict,
                 confidence=float(v.confidence),
                 evidence=ev_summaries,

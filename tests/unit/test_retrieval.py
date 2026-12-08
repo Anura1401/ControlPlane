@@ -1,3 +1,14 @@
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def force_mock_embeddings(monkeypatch):
+    # Isolate tests from cached model state and the developer's .env settings.
+    import app.retrieval.embedder as embedder_module
+    monkeypatch.setattr(embedder_module, "MOCK_ML", True)
+    monkeypatch.setattr(embedder_module, "_model", "MOCK")
+
+
 from app.retrieval.indexer import FAISSIndexManager
 
 

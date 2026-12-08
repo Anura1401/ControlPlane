@@ -57,3 +57,23 @@ def test_nested_pipeline_output_is_normalized(monkeypatch):
 
     result = verifier_module.ClaimVerifier().verify_claim("Claim", _evidence())
     assert result.verdict == "CONTRADICTED"
+
+
+def test_verification_method_is_preserved_in_result(monkeypatch):
+    fake = FakeNliPipeline([{"label": "entailment", "score": 0.97}])
+    monkeypatch.setattr(verifier_module, "get_pipeline", lambda: fake)
+
+    result = verifier_module.ClaimVerifier().verify_claim(
+        "Company X revenue was $10B in 2025.", _evidence()
+    )
+
+    assert result.verification_method == "nli_model"
+
+
+def test_no_evidence_records_verification_method():
+    from app.verification.claim_verifier import ClaimVerifier
+
+    result = ClaimVerifier().verify_claim("A claim without evidence", [])
+
+    assert result.verdict == "UNKNOWN"
+    assert result.verification_method == "no_evidence"

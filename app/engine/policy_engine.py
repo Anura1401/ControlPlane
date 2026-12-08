@@ -106,6 +106,8 @@ class PolicyEngine:
         overall_risk: float,
         severity: str,
         action_validation: Optional[Dict[str, Any]] = None,
+        model_confidence: Optional[float] = None,
+        model_dominant_risks: Optional[List[str]] = None,
     ) -> FinalDecision:
         """
         Deterministically evaluates policy rules on all risk signals.
@@ -225,9 +227,14 @@ class PolicyEngine:
             decision=decision,
             overall_risk=overall_risk,
             severity=severity,
-            confidence=1.0 - (overall_risk * 0.1), # illustrative confidence mapping
-            uncertainty=overall_risk * 0.1,
-            dominant_risks=list(set([r.split()[0] for r in reasons if "score" in r or "detected" in r or "unauthorized" in r])),
+            confidence=float(model_confidence) if model_confidence is not None else 0.0,
+            uncertainty=1.0 - float(model_confidence) if model_confidence is not None else 1.0,
+            dominant_risks=list(dict.fromkeys(
+                (model_dominant_risks or []) + [
+                    r.split()[0] for r in reasons
+                    if "score" in r or "detected" in r or "unauthorized" in r
+                ]
+            )),
             policy_id=policy.get("policy_id", "unknown"),
             policy_version=policy.get("version", "0.0.0"),
             reasons=reasons,

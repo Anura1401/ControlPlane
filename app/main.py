@@ -201,7 +201,8 @@ async def evaluate_v1(
                 claim=v.claim,
                 verdict=v.verdict,
                 confidence=float(v.confidence),
-                evidence=ev_summaries
+                evidence=ev_summaries,
+                verification_method=v.verification_method
             ))
             
         t1_sum = Tier1Summary(

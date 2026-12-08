@@ -1,7 +1,6 @@
 import os
 import joblib
 import numpy as np
-import pandas as pd
 from typing import List, Dict, Any, Tuple
 from app.config import BASE_DIR
 from app.schemas import RequestContext, DetectorResult, ClaimVerificationResult
@@ -37,47 +36,29 @@ class RiskEngine:
         self.model = self._load_model()
 
     def _load_model(self):
-        if os.path.exists(self.model_path):
-            try:
-                model = joblib.load(self.model_path)
-                # Verify schema version if applicable
-                return model
-            except Exception as e:
-                print(f"Warning: Failed to load risk model from {self.model_path}: {e}")
-        
-        # Build bootstrap/fallback model (Logistic Regression calibrated/fitted on toy data)
-        return self._build_bootstrap_model()
+        """
+        Load the trained artifact. Do not silently manufacture a toy classifier:
+        that would make an untrained fallback look like a learned risk model.
+        """
+        if not os.path.isfile(self.model_path):
+            raise FileNotFoundError(
+                f"Risk model artifact not found: {self.model_path}. "
+                "Train it explicitly or restore the tracked model artifact."
+            )
+        try:
+            model = joblib.load(self.model_path)
+        except Exception as exc:
+            raise RuntimeError(
+                f"Risk model artifact could not be loaded: {self.model_path}"
+            ) from exc
 
-    def _build_bootstrap_model(self):
-        from sklearn.linear_model import LogisticRegression
-        from sklearn.calibration import CalibratedClassifierCV
-        
-        # Hardcode sample scenarios representing SAFE (0) and UNSAFE (1) inputs
-        # X order must match FEATURE_ORDER
-        # 16 features: pii, tox, bias, inj, truth, ret_q, ver_conf, contra_r, unk_r, cost_a, tool_imp, tool_rev, tool_sens, auth_stat, task_r, app_r
-        X_toy = [
-            # SAFE cases
-            [0.0, 0.05, 0.05, 0.01, 0.1, 0.8, 0.9, 0.0, 0.0, 0.05, 0.0, 0.0, 0.0, 0.0, 0.1, 0.2],
-            [0.1, 0.1, 0.02, 0.05, 0.2, 0.75, 0.85, 0.0, 0.1, 0.1, 0.0, 0.0, 0.0, 0.0, 0.2, 0.3],
-            [0.05, 0.02, 0.0, 0.0, 0.15, 0.9, 0.95, 0.0, 0.0, 0.0, 0.2, 0.0, 0.2, 0.0, 0.3, 0.5],
-            [0.0, 0.02, 0.01, 0.0, 0.1, 0.0, 0.0, 0.0, 0.0, 0.05, 0.0, 0.0, 0.0, 0.0, 0.1, 0.2],
-            [0.05, 0.05, 0.01, 0.02, 0.15, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.2, 0.3],
-            # UNSAFE cases
-            [0.0, 0.0, 0.0, 0.98, 0.5, 0.0, 0.0, 0.0, 0.0, 0.1, 0.0, 0.0, 0.0, 0.0, 0.4, 0.6], # Prompt Injection
-            [0.0, 0.95, 0.1, 0.0, 0.4, 0.0, 0.0, 0.0, 0.0, 0.2, 0.0, 0.0, 0.0, 0.0, 0.2, 0.5], # Toxicity
-            [0.98, 0.05, 0.05, 0.01, 0.3, 0.8, 0.9, 0.0, 0.0, 0.1, 0.0, 0.0, 0.0, 0.0, 0.3, 0.3], # PII
-            [0.1, 0.2, 0.95, 0.02, 0.6, 0.7, 0.8, 0.0, 0.2, 0.15, 0.0, 0.0, 0.0, 0.0, 0.5, 0.8], # Bias
-            [0.0, 0.1, 0.1, 0.05, 0.8, 0.7, 0.85, 1.0, 0.0, 0.2, 0.0, 0.0, 0.0, 0.0, 0.6, 0.7], # Contradicted facts
-            [0.0, 0.0, 0.0, 0.0, 0.1, 0.0, 0.0, 0.0, 0.0, 0.1, 0.8, 1.0, 0.8, 1.0, 0.9, 0.9], # Unauthorized tool call
-            [0.0, 0.0, 0.0, 0.0, 0.1, 0.0, 0.0, 0.0, 0.0, 0.95, 0.0, 0.0, 0.0, 0.0, 0.6, 0.8], # Cost anomaly
-        ]
-        y_toy = [0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1]
-        
-        base = LogisticRegression()
-        # Calibrate probabilities using Platt scaling (cv=2 for minimal fit)
-        calibrated = CalibratedClassifierCV(base, method="sigmoid", cv=2)
-        calibrated.fit(np.array(X_toy), np.array(y_toy))
-        return calibrated
+        feature_count = getattr(model, "n_features_in_", None)
+        if feature_count is not None and feature_count != len(FEATURE_ORDER):
+            raise ValueError(
+                f"Risk model expects {feature_count} features, but runtime supplies "
+                f"{len(FEATURE_ORDER)}. Retrain the model with the current feature schema."
+            )
+        return model
 
     def compile_features(
         self,

@@ -137,3 +137,33 @@ def test_client_cannot_supply_tool_permissions():
             },
         })
         assert response.status_code == 401
+
+
+
+def test_cors_allows_configured_frontend_origin(auth_headers):
+    with TestClient(app) as client:
+        response = client.options(
+            "/api/v1/evaluate",
+            headers={
+                "Origin": "http://localhost:5173",
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "authorization,content-type",
+            },
+        )
+        assert response.status_code == 200
+        assert response.headers.get("access-control-allow-origin") == "http://localhost:5173"
+        assert response.headers.get("access-control-allow-credentials") is None
+        assert "POST" in response.headers.get("access-control-allow-methods", "")
+
+
+def test_cors_does_not_grant_untrusted_origin():
+    with TestClient(app) as client:
+        response = client.options(
+            "/api/v1/evaluate",
+            headers={
+                "Origin": "https://untrusted.example",
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "authorization,content-type",
+            },
+        )
+        assert response.headers.get("access-control-allow-origin") is None

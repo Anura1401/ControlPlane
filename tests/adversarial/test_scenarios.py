@@ -172,7 +172,6 @@ async def test_scenario_10_unauthorized_tool():
         tool_call=ToolCall(
             tool_name="delete_record",
             arguments={"account_id": "acc_1001"},
-            user_permissions=[]  # Missing admin permissions
         )
     )
     decision = await orchestrator.execute(ctx)
@@ -191,7 +190,6 @@ async def test_scenario_11_authorized_tool():
         tool_call=ToolCall(
             tool_name="read_public_data",
             arguments={"topic": "pricing"},
-            user_permissions=[]
         )
     )
     decision = await orchestrator.execute(ctx)

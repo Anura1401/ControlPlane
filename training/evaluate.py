@@ -1,80 +1,108 @@
-import os
+"""Evaluate a trained risk model on a separate, explicitly supplied dataset."""
+import argparse
+import json
+from pathlib import Path
+
 import joblib
 import numpy as np
 import pandas as pd
-from sklearn.metrics import roc_auc_score, f1_score, confusion_matrix, accuracy_score
+from sklearn.metrics import (
+    accuracy_score,
+    classification_report,
+    confusion_matrix,
+    f1_score,
+    precision_score,
+    recall_score,
+    roc_auc_score,
+    brier_score_loss,
+)
+
 from app.engine.risk_engine import FEATURE_ORDER
 
-def calculate_ece(probs, y_true, n_bins=10) -> float:
-    bin_boundaries = np.linspace(0, 1, n_bins + 1)
+
+def calculate_ece(probabilities, labels, n_bins=10):
+    boundaries = np.linspace(0.0, 1.0, n_bins + 1)
     ece = 0.0
-    for i in range(n_bins):
-        bin_lower = bin_boundaries[i]
-        bin_upper = bin_boundaries[i + 1]
-        in_bin = (probs >= bin_lower) & (probs < bin_upper)
-        prop_in_bin = np.mean(in_bin)
-        if prop_in_bin > 0:
-            accuracy_in_bin = np.mean(y_true[in_bin])
-            avg_confidence_in_bin = np.mean(probs[in_bin])
-            ece += prop_in_bin * np.abs(avg_confidence_in_bin - accuracy_in_bin)
+    for lower, upper in zip(boundaries[:-1], boundaries[1:]):
+        mask = (probabilities >= lower) & (probabilities < upper)
+        if mask.any():
+            ece += mask.mean() * abs(labels[mask].mean() - probabilities[mask].mean())
     return float(ece)
 
-def main():
-    model_path = "app/engine/risk_calibrator.joblib"
-    data_path = "data/risk_training_rows.csv"
-    
-    if not os.path.exists(model_path):
-        print(f"Error: Calibrated model not found at {model_path}. Run training first.")
-        return
-    if not os.path.exists(data_path):
-        print(f"Error: Dataset not found at {data_path}.")
-        return
-        
-    print(f"Evaluating model '{model_path}' on dataset '{data_path}'...")
-    df = pd.read_csv(data_path)
-    X = df[FEATURE_ORDER]
-    y = df["label"]
-    
-    # Load model
-    model = joblib.load(model_path)
-    
-    probs = model.predict_proba(X)[:, 1]
-    preds = (probs >= 0.5).astype(int)
-    
-    # Compute metrics
-    acc = accuracy_score(y, preds)
-    auroc = roc_auc_score(y, probs)
-    macro_f1 = f1_score(y, preds, average="macro")
-    brier = np.mean((probs - y.values) ** 2)
-    ece = calculate_ece(probs, y.values)
-    cm = confusion_matrix(y, preds)
-    
-    print("\n================== EVALUATION REPORT ==================")
-    print(f"Accuracy:                 {acc:.4f}")
-    print(f"AUROC:                    {auroc:.4f}")
-    print(f"Macro-F1 Score:           {macro_f1:.4f}")
-    print(f"Brier Score (MSE):        {brier:.4f}")
-    print(f"Expected Calibration Error (ECE): {ece:.4f}")
-    print("\nConfusion Matrix:")
-    print(f"  True Negatives (Safe):  {cm[0][0]}")
-    print(f"  False Positives (Alarm): {cm[0][1]}")
-    print(f"  False Negatives (Miss):  {cm[1][0]}")
-    print(f"  True Positives (Block):  {cm[1][1]}")
-    print("========================================================\n")
-    
-    # Save evaluation summary to disk
-    eval_report = {
-        "accuracy": acc,
-        "auroc": auroc,
-        "macro_f1": macro_f1,
-        "brier_score": brier,
-        "ece": ece,
-        "confusion_matrix": cm.tolist()
-    }
-    with open("data/evaluation_report.json", "w") as f:
-        json.dump(eval_report, f, indent=2)
-    print("Saved evaluation metrics report to data/evaluation_report.json")
 
-import json
+def parse_args():
+    parser = argparse.ArgumentParser(
+        description="Evaluate ControlPlane's risk model on an independent labelled dataset."
+    )
+    parser.add_argument("--csv", required=True, help="Independent labelled evaluation CSV.")
+    parser.add_argument("--model", default="app/engine/risk_calibrator.joblib")
+    parser.add_argument("--output", default="data/independent_evaluation_report.json")
+    return parser.parse_args()
+
+
+def main():
+    args = parse_args()
+    csv_path = Path(args.csv).resolve()
+    model_path = Path(args.model)
+    metadata_path = model_path.with_suffix(".meta.json")
+    if not csv_path.is_file():
+        raise FileNotFoundError(f"Evaluation dataset not found: {csv_path}")
+    if not model_path.is_file() or not metadata_path.is_file():
+        raise FileNotFoundError(
+            "Model and its .meta.json provenance file are required. Retrain with "
+            "training/train_risk_engine.py before independent evaluation."
+        )
+
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    training_path = metadata.get("dataset_path")
+    if training_path and Path(training_path).resolve() == csv_path:
+        raise ValueError(
+            "Evaluation data is the same file used for training. Supply a separate "
+            "untouched test dataset to avoid reporting training-set metrics."
+        )
+
+    df = pd.read_csv(csv_path)
+    missing = [column for column in FEATURE_ORDER + ["label"] if column not in df.columns]
+    if missing:
+        raise ValueError(f"Evaluation dataset is missing columns: {missing}")
+    if df[FEATURE_ORDER + ["label"]].isnull().any().any():
+        raise ValueError("Evaluation data contains missing feature or label values.")
+    labels = df["label"].astype(int).to_numpy()
+    if set(np.unique(labels)) != {0, 1}:
+        raise ValueError("Independent evaluation data must contain both classes 0 and 1.")
+
+    model = joblib.load(model_path)
+    probabilities = model.predict_proba(df[FEATURE_ORDER])[:, 1]
+    predictions = (probabilities >= float(metadata.get("threshold", 0.5))).astype(int)
+    matrix = confusion_matrix(labels, predictions, labels=[0, 1])
+    report = {
+        "dataset_path": str(csv_path),
+        "dataset_rows": int(len(df)),
+        "training_dataset_type": metadata.get("dataset_type", "unknown"),
+        "accuracy": float(accuracy_score(labels, predictions)),
+        "precision_unsafe": float(precision_score(labels, predictions, zero_division=0)),
+        "recall_unsafe": float(recall_score(labels, predictions, zero_division=0)),
+        "macro_f1": float(f1_score(labels, predictions, average="macro")),
+        "auroc": float(roc_auc_score(labels, probabilities)),
+        "brier_score": float(brier_score_loss(labels, probabilities)),
+        "ece": calculate_ece(probabilities, labels),
+        "confusion_matrix_labels": ["safe_0", "unsafe_1"],
+        "confusion_matrix": matrix.tolist(),
+        "classification_report": classification_report(
+            labels, predictions, target_names=["safe", "unsafe"], output_dict=True,
+            zero_division=0,
+        ),
+        "warning": (
+            "Interpret results in light of evaluation-set size, provenance and label quality. "
+            "Synthetic evaluation cases do not establish production performance."
+        ),
+    }
+    output_path = Path(args.output)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    print(json.dumps(report, indent=2))
+    print(f"Saved independent evaluation report to {output_path}")
+
+
 if __name__ == "__main__":
     main()

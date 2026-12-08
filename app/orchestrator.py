@@ -139,6 +139,7 @@ class PlatformOrchestrator:
                     # Verify using NLI
                     v_res = self.claim_verifier.verify_claim(claim_dict["text"], evidence_chunks)
                     v_res.claim_id = claim_dict["claim_id"]
+                    v_res.claim_type = claim_dict["claim_type"]
                     verification_results.append(v_res)
                     
         # 4. Evaluate overall calibrated risk
@@ -218,6 +219,7 @@ class PlatformOrchestrator:
                         claim_dict["text"], evidence_chunks
                     )
                     verification.claim_id = claim_dict["claim_id"]
+                    verification.claim_type = claim_dict["claim_type"]
                     m_verification_results.append(verification)
 
             # Re-compile features using signals derived from the modified response.

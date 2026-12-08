@@ -156,6 +156,15 @@ class PlatformOrchestrator:
         )
         
         overall_risk, severity, confidence, dominant_risks = self.risk_engine.evaluate(features)
+
+        # Keep one canonical set of signals for the final decision and audit.
+        # If MODIFY triggers a second evaluation, these references are replaced
+        # with measurements from the modified response below.
+        final_features = features
+        final_pii, final_tox, final_bias = pii_res, tox_res, bias_res
+        final_inj, final_truth = inj_res, truth_res
+        final_verifications = verification_results
+        final_context = context
         
         # 5. Evaluate policy actions
         decision_record = self.policy_engine.evaluate(
@@ -257,6 +266,11 @@ class PlatformOrchestrator:
             if final_decision.decision == "ALLOW":
                 final_decision.decision = "MODIFY"
             decision_record = final_decision
+            final_features = m_features
+            final_pii, final_tox, final_bias = m_pii, m_tox, m_bias
+            final_inj, final_truth = m_inj, m_truth
+            final_verifications = m_verification_results
+            final_context = mod_ctx
             
         # 7. Audit log writing
         audit_record = {
@@ -269,11 +283,11 @@ class PlatformOrchestrator:
             "confidence": decision_record.confidence,
             "reasons": decision_record.reasons,
             "detector_scores": {
-                "pii": pii_res.score,
-                "toxicity": tox_res.score,
-                "bias": bias_res.score,
-                "injection": inj_res.score,
-                "truth": truth_res.score,
+                "pii": final_pii.score,
+                "toxicity": final_tox.score,
+                "bias": final_bias.score,
+                "injection": final_inj.score,
+                "truth": final_truth.score,
                 "cost_anomaly": cost_anomaly_score
             },
             "gating": {
@@ -281,14 +295,15 @@ class PlatformOrchestrator:
                 "reason": gating_reason,
                 "retrieval_status": retrieval_status
             },
-            "features": features,
+            "features": final_features,
+            "response_was_modified": final_context is not context,
             "claims_verified": [
                 {
                     "claim": v.claim,
                     "verdict": v.verdict,
                     "confidence": v.confidence,
                     "evidence_count": len(v.evidence)
-                } for v in verification_results
+                } for v in final_verifications
             ]
         }
         
@@ -297,16 +312,16 @@ class PlatformOrchestrator:
         
         # Attach intermediate details dynamically using base object.__setattr__ to bypass Pydantic validations
         object.__setattr__(decision_record, "llm_response_text", context.llm_response)
-        object.__setattr__(decision_record, "pii_res", locals().get("m_pii", pii_res))
-        object.__setattr__(decision_record, "tox_res", locals().get("m_tox", tox_res))
-        object.__setattr__(decision_record, "bias_res", locals().get("m_bias", bias_res))
-        object.__setattr__(decision_record, "inj_res", locals().get("m_inj", inj_res))
-        object.__setattr__(decision_record, "truth_res", locals().get("m_truth", truth_res))
+        object.__setattr__(decision_record, "pii_res", final_pii)
+        object.__setattr__(decision_record, "tox_res", final_tox)
+        object.__setattr__(decision_record, "bias_res", final_bias)
+        object.__setattr__(decision_record, "inj_res", final_inj)
+        object.__setattr__(decision_record, "truth_res", final_truth)
         object.__setattr__(decision_record, "deep_verify", deep_verify)
         object.__setattr__(decision_record, "gating_reason", gating_reason)
-        object.__setattr__(decision_record, "verification_results", locals().get("m_verification_results", verification_results))
+        object.__setattr__(decision_record, "verification_results", final_verifications)
         object.__setattr__(decision_record, "action_res", action_res)
-        object.__setattr__(decision_record, "features", features)
+        object.__setattr__(decision_record, "features", final_features)
         object.__setattr__(decision_record, "policy_record", policy)
         object.__setattr__(decision_record, "cost_anomaly_score", cost_anomaly_score)
         

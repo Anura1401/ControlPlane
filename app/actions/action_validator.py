@@ -1,5 +1,6 @@
 from typing import Dict, Any, Optional
-from app.schemas import RequestContext, ToolCall
+from app.schemas import RequestContext
+from app.auth import AuthenticatedPrincipal
 
 # Default static registry mapping tool names to security characteristics
 TOOL_REGISTRY = {
@@ -27,19 +28,16 @@ TOOL_REGISTRY = {
 }
 
 class ActionValidator:
-    """
-    Validates tool/action calls against static security policies.
-    """
+    """Validates proposed actions using permissions from a verified principal."""
+
     def __init__(self, registry: Optional[Dict[str, Dict[str, Any]]] = None):
         self.registry = registry or TOOL_REGISTRY
 
-    def validate(self, context: RequestContext) -> Dict[str, Any]:
-        """
-        Validates the proposed tool call.
-        
-        Returns:
-            Dict: action_risk, impact, reversibility, sensitivity, authorization_status
-        """
+    def validate(
+        self,
+        context: RequestContext,
+        principal: Optional[AuthenticatedPrincipal] = None,
+    ) -> Dict[str, Any]:
         if not context.tool_call:
             return {
                 "action_risk": 0.0,
@@ -48,41 +46,37 @@ class ActionValidator:
                 "sensitivity": "none",
                 "authorization_status": "NOT_APPLICABLE"
             }
-            
+
         tool_name = context.tool_call.tool_name
-        
-        # Check if tool is registered
         if tool_name not in self.registry:
             return {
                 "action_risk": 1.0,
                 "impact": "unknown",
                 "reversibility": False,
                 "sensitivity": "critical",
-                "authorization_status": "UNAUTHORIZED"  # Unknown tools are blocked by default (fail-closed)
+                "authorization_status": "UNAUTHORIZED"
             }
-            
+
         spec = self.registry[tool_name]
-        
         impact = spec["impact"]
         reversible = spec["reversible"]
         sensitivity = spec["sensitivity"]
         auth_req = spec["authorization_required"]
         req_perm = spec["required_permission"]
-        
-        # Calculate numerical action risk score
+
         risk_map = {"low": 0.1, "medium": 0.4, "high": 0.8, "critical": 1.0}
         action_risk = risk_map.get(impact, 0.5)
         if not reversible:
             action_risk = min(1.0, action_risk + 0.1)
-            
-        # Check authorization
+
         auth_status = "AUTHORIZED"
         if auth_req and req_perm:
-            user_perms = context.tool_call.user_permissions or []
+            # No principal means no trusted permissions: fail closed.
+            user_perms = principal.permissions if principal else frozenset()
             if req_perm not in user_perms and "admin" not in user_perms:
                 auth_status = "UNAUTHORIZED"
-                action_risk = 1.0  # Elevate risk to maximum on auth failure
-                
+                action_risk = 1.0
+
         return {
             "action_risk": float(action_risk),
             "impact": impact,

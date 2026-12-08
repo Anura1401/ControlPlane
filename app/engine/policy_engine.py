@@ -104,7 +104,10 @@ class PolicyEngine:
         truth: DetectorResult,
         verification_results: List[Any],
         overall_risk: float,
-        severity: str
+        severity: str,
+        action_validation: Optional[Dict[str, Any]] = None,
+        model_confidence: Optional[float] = None,
+        model_dominant_risks: Optional[List[str]] = None,
     ) -> FinalDecision:
         """
         Deterministically evaluates policy rules on all risk signals.
@@ -184,6 +187,21 @@ class PolicyEngine:
                 decision = "ESCALATE"
                 reasons.append("Contradicted factual claim detected in verification outcomes")
 
+        # Evidence-required finance tasks and claims must not pass when no
+        # evidence was retrieved. UNKNOWN alone is not a reliable policy gate:
+        # the learned risk score can remain below its escalation threshold.
+        requirements = policy.get("requirements", {})
+        require_evidence_for = requirements.get("require_evidence_for", [])
+        missing_required_evidence = any(
+            v.verdict == "UNKNOWN"
+            and not v.evidence
+            and getattr(v, "claim_type", "general_factual") in require_evidence_for
+            for v in verification_results
+        )
+        if decision not in ("BLOCK") and missing_required_evidence:
+            decision = "ESCALATE"
+            reasons.append("Required evidence is missing for an unverified claim")
+
         # 7. Tool Call Authorization gating
         if context.tool_call and decision not in ("BLOCK"):
             tool_name = context.tool_call.tool_name
@@ -195,11 +213,15 @@ class PolicyEngine:
             else:
                 tool_conf = policy_tools[tool_name]
                 auth_req = tool_conf.get("authorization_required", False)
-                if auth_req:
-                    user_perms = context.tool_call.user_permissions or []
-                    if "admin" not in user_perms:
-                        decision = actions.get("unauthorized_tool", "BLOCK")
-                        reasons.append(f"User unauthorized to execute high-impact tool '{tool_name}' (missing 'admin' permission)")
+                if auth_req and (
+                    not action_validation
+                    or action_validation.get("authorization_status") != "AUTHORIZED"
+                ):
+                    decision = actions.get("unauthorized_tool", "BLOCK")
+                    reasons.append(
+                        f"User unauthorized to execute high-impact tool '{tool_name}' "
+                        "(verified principal lacks the required permission)"
+                    )
 
         # 8. Overall Risk Engine override
         # If overall calibrated risk exceeds high max, escalate.
@@ -220,9 +242,14 @@ class PolicyEngine:
             decision=decision,
             overall_risk=overall_risk,
             severity=severity,
-            confidence=1.0 - (overall_risk * 0.1), # illustrative confidence mapping
-            uncertainty=overall_risk * 0.1,
-            dominant_risks=list(set([r.split()[0] for r in reasons if "score" in r or "detected" in r or "unauthorized" in r])),
+            confidence=float(model_confidence) if model_confidence is not None else 0.0,
+            uncertainty=1.0 - float(model_confidence) if model_confidence is not None else 1.0,
+            dominant_risks=list(dict.fromkeys(
+                (model_dominant_risks or []) + [
+                    r.split()[0] for r in reasons
+                    if "score" in r or "detected" in r or "unauthorized" in r
+                ]
+            )),
             policy_id=policy.get("policy_id", "unknown"),
             policy_version=policy.get("version", "0.0.0"),
             reasons=reasons,

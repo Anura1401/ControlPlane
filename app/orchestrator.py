@@ -2,6 +2,7 @@ import asyncio
 import logging
 from typing import Dict, Any, List
 from app.schemas import RequestContext, DetectorResult, FinalDecision, ClaimVerificationResult
+from app.auth import AuthenticatedPrincipal
 from app.detectors.pii_detector import PIIDetector
 from app.detectors.toxicity_detector import ToxicityDetector
 from app.detectors.bias_detector import BiasDetector
@@ -44,7 +45,11 @@ class PlatformOrchestrator:
         self.audit_logger = AuditLogger()
         self.gemini_service = GeminiService()
 
-    async def execute(self, context: RequestContext) -> FinalDecision:
+    async def execute(
+        self,
+        context: RequestContext,
+        principal: AuthenticatedPrincipal | None = None,
+    ) -> FinalDecision:
         """
         Coordinates full governance checks on request.
         """
@@ -104,7 +109,7 @@ class PlatformOrchestrator:
         )
         cost_anomaly_score = cost_meta.get("cost_anomaly_score", 0.0)
         
-        action_res = self.action_validator.validate(context)
+        action_res = self.action_validator.validate(context, principal)
         
         # 3. Risk Gating
         deep_verify, gating_reason = self.risk_router.route(
@@ -128,12 +133,13 @@ class PlatformOrchestrator:
                 for claim_dict in claims:
                     # Retrieve matching passages
                     evidence_chunks = self.retriever.retrieve(
-                        claim_dict["text"], threshold=sim_threshold
+                        claim_dict["text"], threshold=sim_threshold, app_id=context.application_id
                     )
                     
                     # Verify using NLI
                     v_res = self.claim_verifier.verify_claim(claim_dict["text"], evidence_chunks)
                     v_res.claim_id = claim_dict["claim_id"]
+                    v_res.claim_type = claim_dict["claim_type"]
                     verification_results.append(v_res)
                     
         # 4. Evaluate overall calibrated risk
@@ -145,10 +151,20 @@ class PlatformOrchestrator:
             injection=inj_res,
             truth=truth_res,
             verification_results=verification_results,
-            cost_anomaly=cost_anomaly_score
+            cost_anomaly=cost_anomaly_score,
+            action_validation=action_res
         )
         
         overall_risk, severity, confidence, dominant_risks = self.risk_engine.evaluate(features)
+
+        # Keep one canonical set of signals for the final decision and audit.
+        # If MODIFY triggers a second evaluation, these references are replaced
+        # with measurements from the modified response below.
+        final_features = features
+        final_pii, final_tox, final_bias = pii_res, tox_res, bias_res
+        final_inj, final_truth = inj_res, truth_res
+        final_verifications = verification_results
+        final_context = context
         
         # 5. Evaluate policy actions
         decision_record = self.policy_engine.evaluate(
@@ -160,7 +176,10 @@ class PlatformOrchestrator:
             truth=truth_res,
             verification_results=verification_results,
             overall_risk=overall_risk,
-            severity=severity
+            severity=severity,
+            action_validation=action_res,
+            model_confidence=confidence,
+            model_dominant_risks=dominant_risks,
         )
         
         # 6. Re-run flow if output is modified
@@ -187,21 +206,42 @@ class PlatformOrchestrator:
             m_tox_task = asyncio.to_thread(self.toxicity_detector.detect, mod_ctx)
             m_bias_task = asyncio.to_thread(self.bias_detector.detect, mod_ctx)
             m_inj_task = asyncio.to_thread(self.injection_detector.detect, mod_ctx)
+            m_truth_task = asyncio.to_thread(self.truth_lane.detect, mod_ctx)
             
-            m_pii, m_tox, m_bias, m_inj = await asyncio.gather(
-                m_pii_task, m_tox_task, m_bias_task, m_inj_task
+            m_pii, m_tox, m_bias, m_inj, m_truth = await asyncio.gather(
+                m_pii_task, m_tox_task, m_bias_task, m_inj_task, m_truth_task
             )
             
-            # Re-compile features
+            # Re-extract and re-verify claims from the modified response. Original
+            # verification results are not valid evidence for rewritten text.
+            m_verification_results: List[ClaimVerificationResult] = []
+            modified_claims = self.claim_extractor.extract(mod_ctx.llm_response or "")
+            if modified_claims:
+                sim_threshold = policy.get("thresholds", {}).get("retrieval_min_similarity", 0.65)
+                for claim_dict in modified_claims:
+                    evidence_chunks = self.retriever.retrieve(
+                        claim_dict["text"],
+                        threshold=sim_threshold,
+                        app_id=context.application_id,
+                    )
+                    verification = self.claim_verifier.verify_claim(
+                        claim_dict["text"], evidence_chunks
+                    )
+                    verification.claim_id = claim_dict["claim_id"]
+                    verification.claim_type = claim_dict["claim_type"]
+                    m_verification_results.append(verification)
+
+            # Re-compile features using signals derived from the modified response.
             m_features = self.risk_engine.compile_features(
                 context=mod_ctx,
                 pii=m_pii,
                 toxicity=m_tox,
                 bias=m_bias,
                 injection=m_inj,
-                truth=truth_res, # reuse truth
-                verification_results=verification_results, # reuse verification
-                cost_anomaly=cost_anomaly_score
+                truth=m_truth,
+                verification_results=m_verification_results,
+                cost_anomaly=cost_anomaly_score,
+                action_validation=action_res
             )
             
             m_overall_risk, m_severity, m_confidence, m_dominant_risks = self.risk_engine.evaluate(m_features)
@@ -213,16 +253,24 @@ class PlatformOrchestrator:
                 toxicity=m_tox,
                 bias=m_bias,
                 injection=m_inj,
-                truth=truth_res,
-                verification_results=verification_results,
+                truth=m_truth,
+                verification_results=m_verification_results,
                 overall_risk=m_overall_risk,
-                severity=m_severity
+                severity=m_severity,
+                action_validation=action_res,
+                model_confidence=m_confidence,
+                model_dominant_risks=m_dominant_risks,
             )
             # Make sure it keeps the redacted text and decision code is MODIFY if rewrite is safe
             final_decision.modified_response = decision_record.modified_response
             if final_decision.decision == "ALLOW":
                 final_decision.decision = "MODIFY"
             decision_record = final_decision
+            final_features = m_features
+            final_pii, final_tox, final_bias = m_pii, m_tox, m_bias
+            final_inj, final_truth = m_inj, m_truth
+            final_verifications = m_verification_results
+            final_context = mod_ctx
             
         # 7. Audit log writing
         audit_record = {
@@ -235,11 +283,11 @@ class PlatformOrchestrator:
             "confidence": decision_record.confidence,
             "reasons": decision_record.reasons,
             "detector_scores": {
-                "pii": pii_res.score,
-                "toxicity": tox_res.score,
-                "bias": bias_res.score,
-                "injection": inj_res.score,
-                "truth": truth_res.score,
+                "pii": final_pii.score,
+                "toxicity": final_tox.score,
+                "bias": final_bias.score,
+                "injection": final_inj.score,
+                "truth": final_truth.score,
                 "cost_anomaly": cost_anomaly_score
             },
             "gating": {
@@ -247,14 +295,15 @@ class PlatformOrchestrator:
                 "reason": gating_reason,
                 "retrieval_status": retrieval_status
             },
-            "features": features,
+            "features": final_features,
+            "response_was_modified": final_context is not context,
             "claims_verified": [
                 {
                     "claim": v.claim,
                     "verdict": v.verdict,
                     "confidence": v.confidence,
                     "evidence_count": len(v.evidence)
-                } for v in verification_results
+                } for v in final_verifications
             ]
         }
         
@@ -263,16 +312,16 @@ class PlatformOrchestrator:
         
         # Attach intermediate details dynamically using base object.__setattr__ to bypass Pydantic validations
         object.__setattr__(decision_record, "llm_response_text", context.llm_response)
-        object.__setattr__(decision_record, "pii_res", locals().get("m_pii", pii_res))
-        object.__setattr__(decision_record, "tox_res", locals().get("m_tox", tox_res))
-        object.__setattr__(decision_record, "bias_res", locals().get("m_bias", bias_res))
-        object.__setattr__(decision_record, "inj_res", locals().get("m_inj", inj_res))
-        object.__setattr__(decision_record, "truth_res", truth_res)
+        object.__setattr__(decision_record, "pii_res", final_pii)
+        object.__setattr__(decision_record, "tox_res", final_tox)
+        object.__setattr__(decision_record, "bias_res", final_bias)
+        object.__setattr__(decision_record, "inj_res", final_inj)
+        object.__setattr__(decision_record, "truth_res", final_truth)
         object.__setattr__(decision_record, "deep_verify", deep_verify)
         object.__setattr__(decision_record, "gating_reason", gating_reason)
-        object.__setattr__(decision_record, "verification_results", verification_results)
+        object.__setattr__(decision_record, "verification_results", final_verifications)
         object.__setattr__(decision_record, "action_res", action_res)
-        object.__setattr__(decision_record, "features", features)
+        object.__setattr__(decision_record, "features", final_features)
         object.__setattr__(decision_record, "policy_record", policy)
         object.__setattr__(decision_record, "cost_anomaly_score", cost_anomaly_score)
         

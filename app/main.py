@@ -1,7 +1,8 @@
 import logging
+import os
 import random
 from typing import Dict, Any, Optional
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from app.schemas import (
     RequestContext,
@@ -21,6 +22,8 @@ from app.schemas import (
     PolicySummary
 )
 from app.orchestrator import PlatformOrchestrator
+from app.engine.risk_engine import RiskEngine
+from app.auth import AuthenticatedPrincipal, get_current_principal
 
 logging.basicConfig(
     level=logging.INFO,
@@ -33,13 +36,28 @@ app = FastAPI(
     version="1.0.0"
 )
 
-# Enable CORS for local dashboards and external chatbot integrations
+# CORS is restricted to explicitly trusted browser origins.
+# Set CORS_ALLOWED_ORIGINS to a comma-separated list in each environment.
+_cors_origins_raw = os.getenv(
+    "CORS_ALLOWED_ORIGINS",
+    "http://localhost:5173,http://127.0.0.1:5173",
+)
+CORS_ALLOWED_ORIGINS = [
+    origin.strip().rstrip("/")
+    for origin in _cors_origins_raw.split(",")
+    if origin.strip()
+]
+if not CORS_ALLOWED_ORIGINS or "*" in CORS_ALLOWED_ORIGINS:
+    raise RuntimeError(
+        "CORS_ALLOWED_ORIGINS must contain explicit origins; wildcard '*' is not allowed."
+    )
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=CORS_ALLOWED_ORIGINS,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
 # Instantiate orchestrator once at startup
@@ -52,7 +70,10 @@ async def startup_event():
     logging.info("ControlPlane.ai services initialized successfully.")
 
 @app.post("/evaluate", response_model=FinalDecision)
-async def evaluate(req: RequestContext) -> FinalDecision:
+async def evaluate(
+    req: RequestContext,
+    principal: AuthenticatedPrincipal = Depends(get_current_principal),
+) -> FinalDecision:
     """
     Evaluates request context safety risk policies and returns final decision (ALLOW, MODIFY, ESCALATE, BLOCK).
     Used by existing unit test suites and integration files.
@@ -60,14 +81,17 @@ async def evaluate(req: RequestContext) -> FinalDecision:
     if orchestrator is None:
         raise HTTPException(status_code=503, detail="Governance engine is not ready.")
     try:
-        decision = await orchestrator.execute(req)
+        decision = await orchestrator.execute(req, principal)
         return decision
     except Exception as e:
         logging.error(f"Error evaluating request: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Governance evaluation failure: {str(e)}")
 
 @app.post("/api/v1/evaluate", response_model=APIv1EvaluationResponse)
-async def evaluate_v1(req: EvaluationRequest) -> APIv1EvaluationResponse:
+async def evaluate_v1(
+    req: EvaluationRequest,
+    principal: AuthenticatedPrincipal = Depends(get_current_principal),
+) -> APIv1EvaluationResponse:
     """
     Model-agnostic evaluation API endpoint for enterprise chatbot integration.
     """
@@ -89,9 +113,7 @@ async def evaluate_v1(req: EvaluationRequest) -> APIv1EvaluationResponse:
         if req.tool_action:
             tool_call_obj = ToolCall(
                 tool_name=req.tool_action.get("tool_name", ""),
-                arguments=req.tool_action.get("arguments", {}),
-                user_role="user",
-                user_permissions=[]
+                arguments=req.tool_action.get("arguments", {})
             )
             
         ctx = RequestContext(
@@ -106,7 +128,7 @@ async def evaluate_v1(req: EvaluationRequest) -> APIv1EvaluationResponse:
         )
         
         # Run orchestrator
-        dec = await orchestrator.execute(ctx)
+        dec = await orchestrator.execute(ctx, principal)
         
         # Helper mappings for response contracts
         llm_details = None
@@ -178,9 +200,11 @@ async def evaluate_v1(req: EvaluationRequest) -> APIv1EvaluationResponse:
             verifications.append(ClaimVerificationSummary(
                 claim_id=v.claim_id,
                 claim=v.claim,
+                claim_type=v.claim_type,
                 verdict=v.verdict,
                 confidence=float(v.confidence),
-                evidence=ev_summaries
+                evidence=ev_summaries,
+                verification_method=v.verification_method
             ))
             
         t1_sum = Tier1Summary(
@@ -205,12 +229,9 @@ async def evaluate_v1(req: EvaluationRequest) -> APIv1EvaluationResponse:
         elif risk_score >= 0.30:
             risk_level = "MEDIUM"
             
-        explanations = []
         features_dict = getattr(dec, "features", {})
-        if features_dict:
-            for feat, val in features_dict.items():
-                if val > 0.4:
-                    explanations.append(f"{feat} feature value: {val:.2f}")
+        # These are observed high-risk indicators, not causal feature attributions.
+        explanations = RiskEngine.explain_features(features_dict) if features_dict else []
                     
         risk_sum = RiskEngineSummary(
             risk_score=risk_score,

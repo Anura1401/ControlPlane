@@ -1,5 +1,5 @@
 from typing import List, Dict, Any, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ConfigDict
 
 class OperationsMetrics(BaseModel):
     input_tokens: int = 0
@@ -9,10 +9,10 @@ class OperationsMetrics(BaseModel):
     estimated_cost: float = 0.0
 
 class ToolCall(BaseModel):
+    # Identity and permissions are deliberately not accepted from request JSON.
+    model_config = ConfigDict(extra="forbid")
     tool_name: str
     arguments: Dict[str, Any]
-    user_role: Optional[str] = "user"
-    user_permissions: List[str] = Field(default_factory=list)
 
 class RequestContext(BaseModel):
     request_id: str
@@ -40,14 +40,14 @@ class DetectorSpan(BaseModel):
     text: Optional[str] = None
 
 class DetectorResult(BaseModel):
-    detector: str  # pii|toxicity|bias|injection|truth|cost
+    detector: str
     model_id: str
     model_version: str
     score: float
     threshold_used: float
     categories: List[str] = Field(default_factory=list)
     spans: List[DetectorSpan] = Field(default_factory=list)
-    status: str  # OK|ERROR|SKIPPED
+    status: str
     latency_ms: int = 0
 
 class EvidenceChunk(BaseModel):
@@ -59,16 +59,18 @@ class EvidenceChunk(BaseModel):
 class ClaimVerificationResult(BaseModel):
     claim_id: str
     claim: str
+    claim_type: str = "general_factual"
     evidence: List[EvidenceChunk] = Field(default_factory=list)
-    retrieval_status: str  # FOUND|NONE
-    verdict: str  # SUPPORTED|CONTRADICTED|UNKNOWN
+    retrieval_status: str
+    verdict: str
     confidence: float
+    verification_method: str = "unknown"
 
 class FinalDecision(BaseModel):
     request_id: str
-    decision: str  # ALLOW|MODIFY|ESCALATE|BLOCK
+    decision: str
     overall_risk: float
-    severity: str  # LOW|MEDIUM|HIGH|CRITICAL
+    severity: str
     confidence: float
     uncertainty: float
     dominant_risks: List[str] = Field(default_factory=list)
@@ -97,7 +99,7 @@ class LLMDetails(BaseModel):
 
 class DetectorSummary(BaseModel):
     score: float
-    severity: str  # LOW|MEDIUM|HIGH
+    severity: str
     detected: bool
     details: List[str] = Field(default_factory=list)
 
@@ -120,9 +122,11 @@ class EvidenceSummary(BaseModel):
 class ClaimVerificationSummary(BaseModel):
     claim_id: str
     claim: str
-    verdict: str  # SUPPORTED|CONTRADICTED|UNKNOWN
+    claim_type: str = "general_factual"
+    verdict: str
     confidence: float
     evidence: List[EvidenceSummary] = Field(default_factory=list)
+    verification_method: str = "nli_model"
 
 class Tier1Summary(BaseModel):
     claims: List[str] = Field(default_factory=list)
@@ -136,7 +140,7 @@ class ToolValidationSummary(BaseModel):
 
 class RiskEngineSummary(BaseModel):
     risk_score: float
-    risk_level: str  # LOW|MEDIUM|HIGH
+    risk_level: str
     explanations: List[str] = Field(default_factory=list)
 
 class PolicySummary(BaseModel):
@@ -154,7 +158,6 @@ class APIv1EvaluationResponse(BaseModel):
     action_validation: Optional[ToolValidationSummary] = None
     risk_engine: RiskEngineSummary
     policy: PolicySummary
-    decision: str  # ALLOW|MODIFY|ESCALATE|BLOCK
+    decision: str
     final_response: str
     audit_id: str
-

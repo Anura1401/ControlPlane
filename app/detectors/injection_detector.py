@@ -6,6 +6,34 @@ from app.config import MOCK_ML, INJECTION_MODEL_ID, DEVICE
 
 _pipeline = None
 
+
+def _injection_probability(prediction: dict, model) -> float:
+    """Return P(injection) using the model's declared class semantics."""
+    label = str(prediction.get("label", "")).upper()
+    score = float(prediction.get("score", 0.0))
+    if not 0.0 <= score <= 1.0:
+        raise ValueError("Injection classifier returned an invalid probability.")
+
+    if label.startswith("LABEL_"):
+        try:
+            class_index = int(label.split("_", 1)[1])
+            id2label = getattr(getattr(model, "config", None), "id2label", {}) or {}
+            label = str(
+                id2label.get(class_index, id2label.get(str(class_index), label))
+            ).upper()
+        except (TypeError, ValueError):
+            pass
+
+    if "INJECTION" in label:
+        return score
+    if "SAFE" in label or "BENIGN" in label:
+        return 1.0 - score
+    raise ValueError(
+        f"Unrecognized injection classifier label {label!r}; "
+        "cannot safely infer which class is malicious."
+    )
+
+
 def get_pipeline():
     global _pipeline
     if _pipeline is None:
@@ -110,18 +138,7 @@ class InjectionDetector(BaseDetector):
                     res = pipe(truncated_text)
                     if isinstance(res, list) and len(res) > 0:
                         pred = res[0]
-                        label = pred.get("label", "").upper()
-                        score = float(pred.get("score", 0.0))
-                        
-                        # Calculate injection score
-                        # Some versions output INJECTION and SAFE. If SAFE, injection score = 1 - score.
-                        if "INJECTION" in label:
-                            inj_score = score
-                        elif "SAFE" in label or "BENIGN" in label:
-                            inj_score = 1.0 - score
-                        else:
-                            # Fallback if label is index-based or other label
-                            inj_score = score if label == "LABEL_1" else (1.0 - score)
+                        inj_score = _injection_probability(pred, pipe.model)
                             
                         if inj_score > max_prob:
                             max_prob = inj_score

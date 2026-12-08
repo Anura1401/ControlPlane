@@ -22,6 +22,7 @@ from app.schemas import (
     PolicySummary
 )
 from app.orchestrator import PlatformOrchestrator
+from app.engine.risk_engine import RiskEngine
 from app.auth import AuthenticatedPrincipal, get_current_principal
 
 logging.basicConfig(
@@ -228,12 +229,9 @@ async def evaluate_v1(
         elif risk_score >= 0.30:
             risk_level = "MEDIUM"
             
-        explanations = []
         features_dict = getattr(dec, "features", {})
-        if features_dict:
-            for feat, val in features_dict.items():
-                if val > 0.4:
-                    explanations.append(f"{feat} feature value: {val:.2f}")
+        # These are observed high-risk indicators, not causal feature attributions.
+        explanations = RiskEngine.explain_features(features_dict) if features_dict else []
                     
         risk_sum = RiskEngineSummary(
             risk_score=risk_score,

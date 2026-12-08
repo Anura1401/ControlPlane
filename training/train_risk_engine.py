@@ -41,7 +41,7 @@ def parse_args():
     parser.add_argument("--csv", default=DEFAULT_CSV_PATH)
     parser.add_argument(
         "--dataset-type",
-        choices=("synthetic", "real", "mixed"),
+        choices=("unknown", "synthetic", "real", "mixed"),
         required=True,
         help="Declare the provenance of the training rows; do not label generated rows as real.",
     )
@@ -146,11 +146,15 @@ def main():
     print(f"Dataset type: {args.dataset_type}")
     print(f"Train rows: {len(X_train)} | Validation rows: {len(X_val)}")
     print("Validation metrics:", json.dumps(metrics, indent=2))
-    if args.dataset_type == "synthetic":
-        print(
-            "WARNING: these metrics measure fit to generated scenarios only; "
-            "they are not real-world model performance."
+    if args.dataset_type in ("synthetic", "unknown"):
+        provenance_warning = (
+            "WARNING: dataset provenance is unknown. Do not present these metrics "
+            "as evidence of real-world model performance."
+            if args.dataset_type == "unknown"
+            else "WARNING: these metrics measure fit to generated scenarios only; "
+                 "they are not real-world model performance."
         )
+        print(provenance_warning)
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     joblib.dump(calibrator, output_path)
@@ -164,12 +168,19 @@ def main():
         "feature_order": FEATURE_ORDER,
         "threshold": 0.5,
         "seed": args.seed,
+        "class_counts": {str(int(label)): int(count) for label, count in y.value_counts().items()},
+        "constant_features": constant_features,
         "validation_metrics": metrics,
         "limitations": (
-            "Synthetic scenario labels are rule-generated and do not establish "
-            "real-world predictive validity."
-            if args.dataset_type == "synthetic"
-            else "Evaluate on a separate untouched test set before making performance claims."
+            "Dataset provenance and label-generation process are undocumented; "
+            "metrics are not evidence of real-world predictive validity."
+            if args.dataset_type == "unknown"
+            else (
+                "Synthetic scenario labels are rule-generated and do not establish "
+                "real-world predictive validity."
+                if args.dataset_type == "synthetic"
+                else "Evaluate on a separate untouched test set before making performance claims."
+            )
         ),
     }
     metadata_path = output_path.with_suffix(".meta.json")

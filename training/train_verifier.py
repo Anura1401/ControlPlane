@@ -1,7 +1,8 @@
 """Fine-tune and evaluate the NLI claim verifier on a held-out split.
 
-The default generated dataset is synthetic and template-based. Metrics from it
-are development diagnostics only, not evidence of real-world fact-checking quality.
+Dataset labels are mapped to the pretrained checkpoint's declared class IDs.
+The bundled generated examples are template-based development data, not a
+representative benchmark of real-world fact verification.
 """
 import argparse
 import json
@@ -12,8 +13,11 @@ import yaml
 from sklearn.metrics import accuracy_score, classification_report, f1_score
 from sklearn.model_selection import train_test_split
 
-LABEL_MAP = {"CONTRADICTED": 0, "UNKNOWN": 1, "SUPPORTED": 2}
-ID2LABEL = {value: key for key, value in LABEL_MAP.items()}
+LABEL_ALIASES = {
+    "CONTRADICTED": ("contradiction", "contradicted", "refuted"),
+    "UNKNOWN": ("neutral", "unknown"),
+    "SUPPORTED": ("entailment", "supported", "entailed"),
+}
 
 
 def parse_args():
@@ -35,12 +39,32 @@ def load_rows(path):
             if not all(key in row for key in ("claim", "evidence", "label")):
                 raise ValueError(f"Row {line_number} must contain claim, evidence and label.")
             label = str(row["label"]).upper()
-            if label not in LABEL_MAP:
+            if label not in LABEL_ALIASES:
                 raise ValueError(f"Unknown label {label!r} on row {line_number}.")
-            rows.append((str(row["evidence"]), str(row["claim"]), LABEL_MAP[label]))
+            rows.append((str(row["evidence"]), str(row["claim"]), label))
     if not rows:
         raise ValueError(f"No training examples found in {path}.")
     return rows
+
+
+def checkpoint_label_mapping(config):
+    """Resolve task labels to the checkpoint's actual output indices."""
+    id2label = getattr(config, "id2label", {}) or {}
+    mapping = {}
+    for index, raw_label in id2label.items():
+        label = str(raw_label).strip().lower()
+        for task_label, aliases in LABEL_ALIASES.items():
+            if any(alias in label for alias in aliases):
+                mapping[task_label] = int(index)
+    if set(mapping) != set(LABEL_ALIASES):
+        raise ValueError(
+            "The selected NLI checkpoint must declare recognizable contradiction, "
+            "neutral and entailment labels in its config. Refusing to guess the "
+            f"class-index mapping. Found id2label={id2label!r}"
+        )
+    if len(set(mapping.values())) != 3:
+        raise ValueError("Checkpoint NLI labels do not map to three distinct class IDs.")
+    return mapping
 
 
 def main():
@@ -49,29 +73,26 @@ def main():
     data_path = Path(args.data or config["dataset_paths"]["synthetic"])
     output_dir = Path(args.output or config.get("output_dir", "models/claim_verifier"))
     seed = int(args.seed if args.seed is not None else config.get("seed", 42))
-
     if not data_path.is_file():
         raise FileNotFoundError(f"Verifier dataset not found: {data_path}")
 
     rows = load_rows(data_path)
-    labels = np.asarray([row[2] for row in rows], dtype=np.int64)
-    counts = np.bincount(labels, minlength=3)
-    if np.any(counts < 2):
-        raise ValueError(
-            "Need at least two examples of each NLI class for a stratified train/validation split."
-        )
+    label_names = [row[2] for row in rows]
+    if min(label_names.count(name) for name in LABEL_ALIASES) < 2:
+        raise ValueError("Need at least two examples of each NLI class.")
 
     train_rows, val_rows = train_test_split(
         rows,
         test_size=float(config.get("validation_split", 0.15)),
         random_state=seed,
-        stratify=labels,
+        stratify=label_names,
     )
-    train_evidence, train_claim, train_labels = zip(*train_rows)
-    val_evidence, val_claim, val_labels = zip(*val_rows)
+    train_evidence, train_claim, train_names = zip(*train_rows)
+    val_evidence, val_claim, val_names = zip(*val_rows)
 
     import torch
     from transformers import (
+        AutoConfig,
         AutoModelForSequenceClassification,
         AutoTokenizer,
         Trainer,
@@ -79,15 +100,16 @@ def main():
     )
 
     base_model = config["base_model"]
+    model_config = AutoConfig.from_pretrained(base_model)
+    label_to_id = checkpoint_label_mapping(model_config)
+    id_to_label = {str(index): name for name, index in label_to_id.items()}
+
+    train_labels = [label_to_id[name] for name in train_names]
+    val_labels = [label_to_id[name] for name in val_names]
     tokenizer = AutoTokenizer.from_pretrained(base_model)
     model = AutoModelForSequenceClassification.from_pretrained(
-        base_model,
-        num_labels=3,
-        id2label=ID2LABEL,
-        label2id=LABEL_MAP,
+        base_model, config=model_config
     )
-    model.config.id2label = ID2LABEL
-    model.config.label2id = LABEL_MAP
 
     class PairDataset(torch.utils.data.Dataset):
         def __init__(self, premises, hypotheses, targets):
@@ -138,8 +160,8 @@ def main():
         "classification_report": classification_report(
             val_labels,
             predicted,
-            labels=[0, 1, 2],
-            target_names=[ID2LABEL[i] for i in range(3)],
+            labels=sorted(id_to_label, key=lambda key: int(key)),
+            target_names=[id_to_label[key] for key in sorted(id_to_label, key=lambda key: int(key))],
             output_dict=True,
             zero_division=0,
         ),
@@ -150,7 +172,7 @@ def main():
     metadata = {
         "base_model": base_model,
         "task": "NLI-factual-verification",
-        "labels": ID2LABEL,
+        "checkpoint_label_to_id": label_to_id,
         "dataset_path": str(data_path.resolve()),
         "dataset_type": "synthetic" if "synthetic" in data_path.name else "user_supplied",
         "total_rows": len(rows),

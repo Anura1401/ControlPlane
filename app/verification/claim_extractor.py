@@ -64,7 +64,7 @@ class ClaimExtractor:
             if is_factual and not is_conversational:
                 # Classify claim type
                 claim_type = "general_factual"
-                if re.search(r"[\$\£\€\¥\b(revenue|profit|loss|price|acquisition|worth)\b]", sent_clean, re.IGNORECASE):
+                if re.search(r"(?:[\$\£\€\¥]|\b(?:revenue|profit|loss|price|acquisition|worth)\b)", sent_clean, re.IGNORECASE):
                     claim_type = "financial_claim"
                 elif re.search(r"\b(should|recommend|suggest|propose|advise|must)\b", sent_clean, re.IGNORECASE):
                     claim_type = "recommendation"

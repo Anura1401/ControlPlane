@@ -118,12 +118,14 @@ def test_lexical_fallback_retrieves_financial_evidence_despite_claim_number(tmp_
         app_id="finance_support",
     )
 
-    results = manager.search(
+    from app.retrieval.retriever import Retriever
+
+    results = Retriever(manager).retrieve(
         "Company X revenue was $15B.",
         threshold=0.65,
         app_id="finance_support",
     )
 
     assert results
-    assert results[0]["document_id"] == "revenue_record"
-    assert results[0]["similarity"] >= 0.65
+    assert results[0].document_id == "revenue_record"
+    assert results[0].similarity >= 0.65

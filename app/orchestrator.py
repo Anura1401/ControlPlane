@@ -228,7 +228,7 @@ class PlatformOrchestrator:
                 bias=m_bias,
                 injection=m_inj,
                 truth=m_truth,
-                verification_results=m_verification_results
+                verification_results=m_verification_results,
                 cost_anomaly=cost_anomaly_score,
                 action_validation=action_res
             )

@@ -104,7 +104,8 @@ class PolicyEngine:
         truth: DetectorResult,
         verification_results: List[Any],
         overall_risk: float,
-        severity: str
+        severity: str,
+        action_validation: Optional[Dict[str, Any]] = None,
     ) -> FinalDecision:
         """
         Deterministically evaluates policy rules on all risk signals.
@@ -195,11 +196,15 @@ class PolicyEngine:
             else:
                 tool_conf = policy_tools[tool_name]
                 auth_req = tool_conf.get("authorization_required", False)
-                if auth_req:
-                    user_perms = context.tool_call.user_permissions or []
-                    if "admin" not in user_perms:
-                        decision = actions.get("unauthorized_tool", "BLOCK")
-                        reasons.append(f"User unauthorized to execute high-impact tool '{tool_name}' (missing 'admin' permission)")
+                if auth_req and (
+                    not action_validation
+                    or action_validation.get("authorization_status") != "AUTHORIZED"
+                ):
+                    decision = actions.get("unauthorized_tool", "BLOCK")
+                    reasons.append(
+                        f"User unauthorized to execute high-impact tool '{tool_name}' "
+                        "(verified principal lacks the required permission)"
+                    )
 
         # 8. Overall Risk Engine override
         # If overall calibrated risk exceeds high max, escalate.

@@ -2,6 +2,7 @@ import asyncio
 import logging
 from typing import Dict, Any, List
 from app.schemas import RequestContext, DetectorResult, FinalDecision, ClaimVerificationResult
+from app.auth import AuthenticatedPrincipal
 from app.detectors.pii_detector import PIIDetector
 from app.detectors.toxicity_detector import ToxicityDetector
 from app.detectors.bias_detector import BiasDetector
@@ -44,7 +45,11 @@ class PlatformOrchestrator:
         self.audit_logger = AuditLogger()
         self.gemini_service = GeminiService()
 
-    async def execute(self, context: RequestContext) -> FinalDecision:
+    async def execute(
+        self,
+        context: RequestContext,
+        principal: AuthenticatedPrincipal | None = None,
+    ) -> FinalDecision:
         """
         Coordinates full governance checks on request.
         """
@@ -104,7 +109,7 @@ class PlatformOrchestrator:
         )
         cost_anomaly_score = cost_meta.get("cost_anomaly_score", 0.0)
         
-        action_res = self.action_validator.validate(context)
+        action_res = self.action_validator.validate(context, principal)
         
         # 3. Risk Gating
         deep_verify, gating_reason = self.risk_router.route(

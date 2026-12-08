@@ -1,3 +1,5 @@
+import json
+import logging
 import os
 import joblib
 import numpy as np
@@ -34,6 +36,21 @@ class RiskEngine:
     def __init__(self, model_path: str = str(MODEL_PATH)):
         self.model_path = model_path
         self.model = self._load_model()
+        metadata_path = os.path.splitext(self.model_path)[0] + ".meta.json"
+        if os.path.isfile(metadata_path):
+            try:
+                with open(metadata_path, "r", encoding="utf-8") as metadata_file:
+                    self.model_metadata = json.load(metadata_file)
+                self.model_metadata.setdefault("provenance_status", "AVAILABLE")
+            except (OSError, json.JSONDecodeError):
+                self.model_metadata = {"provenance_status": "INVALID_METADATA"}
+        else:
+            self.model_metadata = {"provenance_status": "MISSING"}
+        if self.model_metadata["provenance_status"] != "AVAILABLE":
+            logging.warning(
+                "Risk model provenance metadata is %s; treat risk probabilities as experimental.",
+                self.model_metadata["provenance_status"],
+            )
 
     def _load_model(self):
         """
@@ -58,6 +75,13 @@ class RiskEngine:
                 f"Risk model expects {feature_count} features, but runtime supplies "
                 f"{len(FEATURE_ORDER)}. Retrain the model with the current feature schema."
             )
+        classes = list(getattr(model, "classes_", []))
+        if 1 not in classes or 0 not in classes:
+            raise ValueError(
+                "Risk model must expose binary classes 0 (safe) and 1 (unsafe)."
+            )
+        if not callable(getattr(model, "predict_proba", None)):
+            raise TypeError("Risk model must implement predict_proba().")
         return model
 
     def compile_features(
@@ -175,14 +199,25 @@ class RiskEngine:
             Tuple[float, str, float, List[str]]: 
             (overall_risk_probability, severity_label, confidence, dominant_risks)
         """
-        # Build vector in exact FEATURE_ORDER
-        vec = [feature_dict[feat] for feat in FEATURE_ORDER]
-        X = np.array([vec])
-        
-        # Calibrated probability output
-        # predict_proba returns [P(safe), P(unsafe)]
-        probs = self.model.predict_proba(X)[0]
-        unsafe_prob = float(probs[1])
+        missing = [feature for feature in FEATURE_ORDER if feature not in feature_dict]
+        if missing:
+            raise ValueError(f"Risk feature vector is missing required features: {missing}")
+
+        # All runtime features are normalized scores or ratios in [0, 1].
+        vec = [float(feature_dict[feat]) for feat in FEATURE_ORDER]
+        if not np.all(np.isfinite(vec)):
+            raise ValueError("Risk feature vector contains NaN or infinite values.")
+        if any(value < 0.0 or value > 1.0 for value in vec):
+            raise ValueError("Risk feature values must be within [0, 1].")
+        X = np.asarray([vec], dtype=float)
+
+        probabilities = np.asarray(self.model.predict_proba(X)[0], dtype=float)
+        classes = list(self.model.classes_)
+        if len(probabilities) != len(classes) or not np.all(np.isfinite(probabilities)):
+            raise ValueError("Risk model returned an invalid probability vector.")
+        if np.any(probabilities < 0.0) or np.any(probabilities > 1.0):
+            raise ValueError("Risk model probabilities must be within [0, 1].")
+        unsafe_prob = float(probabilities[classes.index(1)])
         
         # Severity mapping
         if unsafe_prob < 0.30:
@@ -196,7 +231,7 @@ class RiskEngine:
             
         # Confidence & Uncertainty estimation
         # For binary classifier, confidence = max(p, 1-p) normalized to [0, 1] range or direct probability margin
-        confidence = float(np.max(probs))
+        confidence = float(np.max(probabilities))
         uncertainty = float(1.0 - confidence)
         
         # Only report signals whose high values represent increased risk.
@@ -227,5 +262,33 @@ class RiskEngine:
         # The risk score comes from the trained model prediction.
         
         return unsafe_prob, severity, confidence, dominant_risks
+
+    @staticmethod
+    def explain_features(feature_dict: Dict[str, float]) -> List[str]:
+        """
+        Describe high-valued risk indicators. These are observed signals, not
+        model feature attributions or causal explanations.
+        """
+        labels = {
+            "pii_score": "PII detector",
+            "toxicity_score": "Toxicity detector",
+            "bias_score": "Bias detector",
+            "injection_score": "Prompt-injection detector",
+            "truth_risk": "Truth-risk heuristic",
+            "contradicted_claim_ratio": "Contradicted-claim ratio",
+            "unknown_claim_ratio": "Unknown-claim ratio",
+            "cost_anomaly_score": "Cost anomaly",
+            "tool_impact": "Tool impact",
+            "tool_reversibility": "Tool irreversibility",
+            "tool_sensitivity": "Tool sensitivity",
+            "authorization_status": "Authorization failure",
+            "task_risk": "Task-context risk",
+            "application_risk": "Application-context risk",
+        }
+        return [
+            f"{label}: {float(feature_dict[name]):.2f} (observed signal; threshold 0.50)"
+            for name, label in labels.items()
+            if name in feature_dict and float(feature_dict[name]) > 0.50
+        ]
 
 

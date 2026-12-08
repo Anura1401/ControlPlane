@@ -28,7 +28,7 @@ _LEXICAL_STOP_WORDS = {
 
 def _lexical_terms(text: str) -> set:
     """Return content-bearing terms for the explicitly non-semantic fallback."""
-    tokens = re.findall(r"\\b\\w{3,}\\b", text.lower())
+    tokens = re.findall(r"\b\w{3,}\b", text.lower())
     return {
         token for token in tokens
         if token not in _LEXICAL_STOP_WORDS and not any(char.isdigit() for char in token)
@@ -216,5 +216,5 @@ class FAISSIndexManager:
 
 
 def re_split_sentences(text: str) -> list:
-    sentence_end = re.compile(r"(?<!\\w\\.\\w.)(?<![A-Z][a-z]\\.)(?<=[.!?])\\s+")
+    sentence_end = re.compile(r"(?<!\w\.\w.)(?<![A-Z][a-z]\.)(?<=[.!?])\s+")
     return [sentence for sentence in sentence_end.split(text) if sentence.strip()]

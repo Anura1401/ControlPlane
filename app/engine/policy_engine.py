@@ -187,6 +187,24 @@ class PolicyEngine:
                 decision = "ESCALATE"
                 reasons.append("Contradicted factual claim detected in verification outcomes")
 
+        # Evidence-required finance tasks and claims must not pass when no
+        # evidence was retrieved. UNKNOWN alone is not a reliable policy gate:
+        # the learned risk score can remain below its escalation threshold.
+        requirements = policy.get("requirements", {})
+        require_evidence_for = requirements.get("require_evidence_for", [])
+        missing_required_evidence = any(
+            v.verdict == "UNKNOWN"
+            and not v.evidence
+            and (
+                context.task_type in require_evidence_for
+                or getattr(v, "claim_type", "general_factual") in require_evidence_for
+            )
+            for v in verification_results
+        )
+        if decision not in ("BLOCK") and missing_required_evidence:
+            decision = "ESCALATE"
+            reasons.append("Required evidence is missing for an unverified claim")
+
         # 7. Tool Call Authorization gating
         if context.tool_call and decision not in ("BLOCK"):
             tool_name = context.tool_call.tool_name

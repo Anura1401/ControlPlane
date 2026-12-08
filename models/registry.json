@@ -30,8 +30,8 @@
     "local_path": "models/injection"
   },
   "bias": {
-    "model_name": "distilbert-base-uncased-bias",
-    "huggingface_id": "distilbert-base-uncased",
+    "model_name": "fine-tuned-decision-context-bias-classifier",
+    "huggingface_id": "local:models/bias",
     "revision": "main",
     "task": "text-classification",
     "license": "Apache-2.0",

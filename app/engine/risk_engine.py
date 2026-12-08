@@ -207,29 +207,8 @@ class RiskEngine:
                 # Map to standard risk label
                 dominant_risks.append(feat.upper().replace("_SCORE", "").replace("_RISK", ""))
                 
-        # Calculate feature contributions for explainability (heuristic SHAP alternative)
-        # Rank features by value * importance (using absolute weights for logistic regression)
-        contributions = []
-        if hasattr(self.model, "calibrated_classifiers_"):
-            # Platt CCV wraps base estimators
-            base_clf = self.model.calibrated_classifiers_[0].estimator
-            if hasattr(base_clf, "coef_"):
-                coefs = base_clf.coef_[0]
-                for idx, feat in enumerate(FEATURE_ORDER):
-                    contrib = float(vec[idx] * coefs[idx])
-                    contributions.append((feat, contrib))
-            else:
-                # Fallback ranking by raw values
-                for idx, feat in enumerate(FEATURE_ORDER):
-                    contributions.append((feat, float(vec[idx])))
-        else:
-            # Fallback
-            for idx, feat in enumerate(FEATURE_ORDER):
-                contributions.append((feat, float(vec[idx])))
-                
-        # Sort contributions descending
-        contributions.sort(key=lambda x: x[1], reverse=True)
-        ranked_explanations = [f"{feat}:{val:.3f}" for feat, val in contributions if val > 0.01]
+        # High-valued inputs are signals, not causal feature attributions.
+        # The risk score comes from the trained model prediction.
         
         return unsafe_prob, severity, confidence, dominant_risks
 

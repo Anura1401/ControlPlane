@@ -21,8 +21,8 @@ def get_pipeline():
     if _pipeline is None:
         if MOCK_ML:
             _pipeline = "MOCK"
-        elif not os.path.isdir(BIAS_MODEL_ID):
-            # The repository's default base checkpoint is not a bias classifier.
+        elif not os.path.isdir(BIAS_MODEL_ID) and not os.getenv("BIAS_MODEL_ID"):
+            # The default local checkpoint is absent; do not use a generic base model.
             _pipeline = "MOCK_FALLBACK"
         else:
             try:

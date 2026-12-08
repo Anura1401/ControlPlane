@@ -82,6 +82,27 @@ def main():
         raise ValueError("All risk features and labels must be numeric.")
 
     X = df[FEATURE_ORDER].astype(float)
+    if not np.isfinite(X.to_numpy()).all():
+        raise ValueError("Risk features contain NaN or infinite values.")
+    outside_range = [
+        name for name in FEATURE_ORDER
+        if (X[name].min() < 0.0 or X[name].max() > 1.0)
+    ]
+    if outside_range:
+        raise ValueError(
+            f"Risk features must be normalized to [0, 1]; invalid columns: {outside_range}"
+        )
+    constant_features = [name for name in FEATURE_ORDER if X[name].nunique() <= 1]
+    if constant_features:
+        print(
+            "WARNING: constant training features cannot teach the classifier "
+            f"how those signals affect risk: {constant_features}"
+        )
+    if len(df) < 30 or y_class_counts := df["label"].value_counts().min() < 10:
+        raise ValueError(
+            "Need at least 30 rows and at least 10 examples per class for this "
+            "development training workflow."
+        )
     y = df["label"].astype(int)
     X_train, X_val, y_train, y_val = train_test_split(
         X, y, test_size=args.test_size, stratify=y, random_state=args.seed

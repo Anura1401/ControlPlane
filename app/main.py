@@ -1,4 +1,5 @@
 import logging
+import os
 import random
 from typing import Dict, Any, Optional
 from fastapi import FastAPI, HTTPException, Depends
@@ -34,13 +35,28 @@ app = FastAPI(
     version="1.0.0"
 )
 
-# Enable CORS for local dashboards and external chatbot integrations
+# CORS is restricted to explicitly trusted browser origins.
+# Set CORS_ALLOWED_ORIGINS to a comma-separated list in each environment.
+_cors_origins_raw = os.getenv(
+    "CORS_ALLOWED_ORIGINS",
+    "http://localhost:5173,http://127.0.0.1:5173",
+)
+CORS_ALLOWED_ORIGINS = [
+    origin.strip().rstrip("/")
+    for origin in _cors_origins_raw.split(",")
+    if origin.strip()
+]
+if not CORS_ALLOWED_ORIGINS or "*" in CORS_ALLOWED_ORIGINS:
+    raise RuntimeError(
+        "CORS_ALLOWED_ORIGINS must contain explicit origins; wildcard '*' is not allowed."
+    )
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=CORS_ALLOWED_ORIGINS,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
 # Instantiate orchestrator once at startup

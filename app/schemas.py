@@ -123,6 +123,7 @@ class ClaimVerificationSummary(BaseModel):
     verdict: str
     confidence: float
     evidence: List[EvidenceSummary] = Field(default_factory=list)
+    verification_method: str = "nli_model"
 
 class Tier1Summary(BaseModel):
     claims: List[str] = Field(default_factory=list)

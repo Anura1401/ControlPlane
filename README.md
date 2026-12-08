@@ -20,9 +20,9 @@ ControlPlane.ai is a model-agnostic safety gateway placed between enterprise AI 
 3. **Risk Router Gating**: Decides if Tier-1 Deep Verification is skipped, routed, or short-circuited (on hard ceiling hits).
 4. **Tier-1 Deep Verification**:
    - **Claim Extraction**: Deterministic fact-sentence splitting.
-   - **Grounding Passage Retrieval**: Embedding queries using `BAAI/bge-base-en-v1.5` and searching a local FAISS document store.
+   - **Grounding Passage Retrieval**: Semantic embeddings using `BAAI/bge-base-en-v1.5` when available. Mock mode uses lexical overlap; pseudo-vectors are not treated as semantic embeddings.
    - **NLI Verifier**: A published DeBERTa NLI checkpoint (or optional fine-tuned local checkpoint) compares retrieved evidence with claims. The synthetic training examples are only a development smoke test.
-5. **Risk Engine**: Combines 16 normalized signals using a calibrated binary classifier. The tracked training CSV has no verified provenance, includes a constant `tool_sensitivity` feature, and must be treated as experimental until independently labelled data is collected and evaluated.
+5. **Risk Engine**: Combines 16 normalized signals using a calibrated binary classifier. The tracked training CSV has unknown provenance, includes a constant `tool_sensitivity` feature, and must be treated as experimental until independently labelled data is collected and evaluated.
 6. **Policy Engine & Actions**: Maps risk thresholds to ALLOW, MODIFY (PII redacted), ESCALATE, or BLOCK actions.
 7. **Tamper-Evident Chained Audit Log**: Append-only log signed with SHA-256 hashes chained to the previous record.
 
@@ -50,7 +50,7 @@ graph TD
     end
     
     NLIVerifier --> RiskEngine
-    RiskRouter -- Skip Deep Verify --> RiskEngine[5. XGBoost Calibrated Risk Engine]
+    RiskRouter -- Skip Deep Verify --> RiskEngine[5. Calibrated Risk Classifier]
     
     T0 --> ToolValidator[6. Tool & Action Validator]
     ToolValidator --> RiskEngine
@@ -124,13 +124,13 @@ python training/train_verifier.py --config training/configs/verifier.yaml
 ```
 
 ### Step 5: Train & Calibrate Risk Engine
-Extract out-of-fold detector outputs and fit the calibrated XGBoost/LR risk engine:
+Train a calibrated XGBoost/LR risk classifier from the supplied CSV. The current CSV has unknown provenance, so the output is experimental:
 ```bash
 # Trains model and generates app/engine/risk_calibrator.joblib
-python training/train_risk_engine.py --config training/configs/risk_engine.yaml --dataset-type synthetic
+python training/train_risk_engine.py --config training/configs/risk_engine.yaml --dataset-type unknown
 
 # Report calibration diagnostics on a supplied labelled dataset (does not refit the model)
-python training/calibrate.py --model app/engine/risk_calibrator.joblib --data data/risk_training_rows.csv
+python training/calibrate.py --model app/engine/risk_calibrator.joblib --data path/to/independent_labelled.csv
 ```
 
 ### Step 6: Build FAISS Vector Index
@@ -164,7 +164,7 @@ python -m app.main
 | **PII Detector** | `iiiorg/piiranha-v1-detect-personal-information` | CC-BY-NC-ND-4.0 |
 | **Toxicity Safety** | `unitary/toxic-bert` | Apache-2.0 |
 | **Prompt Injection** | `protectai/deberta-v3-base-prompt-injection-v2` | Apache-2.0 |
-| **Bias Detector** | `distilbert-base-uncased` (fine-tuned) | Apache-2.0 |
+| **Bias Detector** | Optional local fine-tuned classifier; otherwise a rule-based fallback | Depends on base checkpoint |
 | **Claim Verifier** | `MoritzLaurer/DeBERTa-v3-large-mnli-fever-anli-ling-wanli` | MIT |
 | **Embeddings** | `BAAI/bge-base-en-v1.5` | MIT |
 
@@ -187,5 +187,5 @@ python -m app.main
 - `training/train_verifier.py` and `training/train_bias.py` can fine-tune task heads, but their bundled synthetic/template datasets are not representative benchmarks. Report their validation scores only as development diagnostics.
 - `data/risk_training_rows.csv` contains 400 rows and 16 input features. Its original provenance and label-generation process are not documented in the repository. The `tool_sensitivity` column is constant zero. Do not present model metrics trained on this file as evidence of real-world safety performance.
 - `training/train_risk_engine.py` reports a random stratified validation split. Use `training/evaluate.py` with a separate, independently labelled CSV for a meaningful holdout evaluation. The separate evaluation dataset must not be the training CSV.
-- `training/calibrate.py` reports calibration diagnostics for an already fitted model; it does not recalibrate or update the model.
+- `training/calibrate.py` reports calibration diagnostics for an already fitted model on a separate labelled dataset; it does not recalibrate or update the model.
 - The retrieval index must be built with the same embedding model and configuration used at query time. Retrieval recall/precision and NLI verdict quality have not yet been established by a labelled retrieval benchmark.

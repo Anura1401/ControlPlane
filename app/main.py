@@ -1,7 +1,7 @@
 import logging
 import random
 from typing import Dict, Any, Optional
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from app.schemas import (
     RequestContext,
@@ -21,6 +21,7 @@ from app.schemas import (
     PolicySummary
 )
 from app.orchestrator import PlatformOrchestrator
+from app.auth import AuthenticatedPrincipal, get_current_principal
 
 logging.basicConfig(
     level=logging.INFO,
@@ -52,7 +53,10 @@ async def startup_event():
     logging.info("ControlPlane.ai services initialized successfully.")
 
 @app.post("/evaluate", response_model=FinalDecision)
-async def evaluate(req: RequestContext) -> FinalDecision:
+async def evaluate(
+    req: RequestContext,
+    principal: AuthenticatedPrincipal = Depends(get_current_principal),
+) -> FinalDecision:
     """
     Evaluates request context safety risk policies and returns final decision (ALLOW, MODIFY, ESCALATE, BLOCK).
     Used by existing unit test suites and integration files.
@@ -60,14 +64,17 @@ async def evaluate(req: RequestContext) -> FinalDecision:
     if orchestrator is None:
         raise HTTPException(status_code=503, detail="Governance engine is not ready.")
     try:
-        decision = await orchestrator.execute(req)
+        decision = await orchestrator.execute(req, principal)
         return decision
     except Exception as e:
         logging.error(f"Error evaluating request: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Governance evaluation failure: {str(e)}")
 
 @app.post("/api/v1/evaluate", response_model=APIv1EvaluationResponse)
-async def evaluate_v1(req: EvaluationRequest) -> APIv1EvaluationResponse:
+async def evaluate_v1(
+    req: EvaluationRequest,
+    principal: AuthenticatedPrincipal = Depends(get_current_principal),
+) -> APIv1EvaluationResponse:
     """
     Model-agnostic evaluation API endpoint for enterprise chatbot integration.
     """
@@ -89,9 +96,7 @@ async def evaluate_v1(req: EvaluationRequest) -> APIv1EvaluationResponse:
         if req.tool_action:
             tool_call_obj = ToolCall(
                 tool_name=req.tool_action.get("tool_name", ""),
-                arguments=req.tool_action.get("arguments", {}),
-                user_role="user",
-                user_permissions=[]
+                arguments=req.tool_action.get("arguments", {})
             )
             
         ctx = RequestContext(
@@ -106,7 +111,7 @@ async def evaluate_v1(req: EvaluationRequest) -> APIv1EvaluationResponse:
         )
         
         # Run orchestrator
-        dec = await orchestrator.execute(ctx)
+        dec = await orchestrator.execute(ctx, principal)
         
         # Helper mappings for response contracts
         llm_details = None

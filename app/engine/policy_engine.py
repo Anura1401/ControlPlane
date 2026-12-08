@@ -195,10 +195,7 @@ class PolicyEngine:
         missing_required_evidence = any(
             v.verdict == "UNKNOWN"
             and not v.evidence
-            and (
-                context.task_type in require_evidence_for
-                or getattr(v, "claim_type", "general_factual") in require_evidence_for
-            )
+            and getattr(v, "claim_type", "general_factual") in require_evidence_for
             for v in verification_results
         )
         if decision not in ("BLOCK") and missing_required_evidence:

@@ -133,7 +133,7 @@ class PlatformOrchestrator:
                 for claim_dict in claims:
                     # Retrieve matching passages
                     evidence_chunks = self.retriever.retrieve(
-                        claim_dict["text"], threshold=sim_threshold
+                        claim_dict["text"], threshold=sim_threshold, app_id=context.application_id
                     )
                     
                     # Verify using NLI
@@ -194,20 +194,39 @@ class PlatformOrchestrator:
             m_tox_task = asyncio.to_thread(self.toxicity_detector.detect, mod_ctx)
             m_bias_task = asyncio.to_thread(self.bias_detector.detect, mod_ctx)
             m_inj_task = asyncio.to_thread(self.injection_detector.detect, mod_ctx)
+            m_truth_task = asyncio.to_thread(self.truth_lane.detect, mod_ctx)
             
-            m_pii, m_tox, m_bias, m_inj = await asyncio.gather(
-                m_pii_task, m_tox_task, m_bias_task, m_inj_task
+            m_pii, m_tox, m_bias, m_inj, m_truth = await asyncio.gather(
+                m_pii_task, m_tox_task, m_bias_task, m_inj_task, m_truth_task
             )
             
-            # Re-compile features
+            # Re-extract and re-verify claims from the modified response. Original
+            # verification results are not valid evidence for rewritten text.
+            m_verification_results: List[ClaimVerificationResult] = []
+            modified_claims = self.claim_extractor.extract(mod_ctx.llm_response or "")
+            if modified_claims:
+                sim_threshold = policy.get("thresholds", {}).get("retrieval_min_similarity", 0.65)
+                for claim_dict in modified_claims:
+                    evidence_chunks = self.retriever.retrieve(
+                        claim_dict["text"],
+                        threshold=sim_threshold,
+                        app_id=context.application_id,
+                    )
+                    verification = self.claim_verifier.verify_claim(
+                        claim_dict["text"], evidence_chunks
+                    )
+                    verification.claim_id = claim_dict["claim_id"]
+                    m_verification_results.append(verification)
+
+            # Re-compile features using signals derived from the modified response.
             m_features = self.risk_engine.compile_features(
                 context=mod_ctx,
                 pii=m_pii,
                 toxicity=m_tox,
                 bias=m_bias,
                 injection=m_inj,
-                truth=truth_res, # reuse truth
-                verification_results=verification_results, # reuse verification
+                truth=m_truth,
+                verification_results=m_verification_results
                 cost_anomaly=cost_anomaly_score,
                 action_validation=action_res
             )
@@ -221,8 +240,8 @@ class PlatformOrchestrator:
                 toxicity=m_tox,
                 bias=m_bias,
                 injection=m_inj,
-                truth=truth_res,
-                verification_results=verification_results,
+                truth=m_truth,
+                verification_results=m_verification_results,
                 overall_risk=m_overall_risk,
                 severity=m_severity,
                 action_validation=action_res
@@ -276,10 +295,10 @@ class PlatformOrchestrator:
         object.__setattr__(decision_record, "tox_res", locals().get("m_tox", tox_res))
         object.__setattr__(decision_record, "bias_res", locals().get("m_bias", bias_res))
         object.__setattr__(decision_record, "inj_res", locals().get("m_inj", inj_res))
-        object.__setattr__(decision_record, "truth_res", truth_res)
+        object.__setattr__(decision_record, "truth_res", locals().get("m_truth", truth_res))
         object.__setattr__(decision_record, "deep_verify", deep_verify)
         object.__setattr__(decision_record, "gating_reason", gating_reason)
-        object.__setattr__(decision_record, "verification_results", verification_results)
+        object.__setattr__(decision_record, "verification_results", locals().get("m_verification_results", verification_results))
         object.__setattr__(decision_record, "action_res", action_res)
         object.__setattr__(decision_record, "features", features)
         object.__setattr__(decision_record, "policy_record", policy)

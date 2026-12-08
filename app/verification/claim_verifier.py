@@ -125,6 +125,8 @@ class ClaimVerifier:
         for chunk in evidence_list:
             if pipe in ("MOCK", "MOCK_FALLBACK"):
                 verdict, confidence = self._mock_verify_pair(claim, chunk.text)
+                if pipe == "MOCK_FALLBACK":
+                    confidence = min(confidence, 0.60)
                 methods.add("mock_heuristic" if pipe == "MOCK" else "heuristic_fallback")
             else:
                 try:

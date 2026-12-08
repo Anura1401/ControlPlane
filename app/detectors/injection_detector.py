@@ -110,18 +110,31 @@ class InjectionDetector(BaseDetector):
                     res = pipe(truncated_text)
                     if isinstance(res, list) and len(res) > 0:
                         pred = res[0]
-                        label = pred.get("label", "").upper()
+                        label = str(pred.get("label", "")).upper()
                         score = float(pred.get("score", 0.0))
-                        
-                        # Calculate injection score
-                        # Some versions output INJECTION and SAFE. If SAFE, injection score = 1 - score.
+                        if not 0.0 <= score <= 1.0:
+                            raise ValueError("Injection classifier returned an invalid probability.")
+
+                        # Resolve generic LABEL_n using the checkpoint's declared mapping.
+                        if label.startswith("LABEL_"):
+                            try:
+                                class_index = int(label.split("_", 1)[1])
+                                id2label = getattr(pipe.model.config, "id2label", {}) or {}
+                                label = str(
+                                    id2label.get(class_index, id2label.get(str(class_index), label))
+                                ).upper()
+                            except (TypeError, ValueError):
+                                pass
+
                         if "INJECTION" in label:
                             inj_score = score
                         elif "SAFE" in label or "BENIGN" in label:
                             inj_score = 1.0 - score
                         else:
-                            # Fallback if label is index-based or other label
-                            inj_score = score if label == "LABEL_1" else (1.0 - score)
+                            raise ValueError(
+                                f"Unrecognized injection classifier label {label!r}; "
+                                "cannot safely infer which class is malicious."
+                            )
                             
                         if inj_score > max_prob:
                             max_prob = inj_score

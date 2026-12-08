@@ -102,3 +102,28 @@ def test_legacy_index_without_provenance_is_rejected(tmp_path, monkeypatch):
     manager = FAISSIndexManager(index_dir=tmp_path)
     with pytest.raises(ValueError, match="no embedding provenance"):
         manager.load("finance")
+
+
+
+def test_lexical_fallback_retrieves_financial_evidence_despite_claim_number(tmp_path, monkeypatch):
+    import app.retrieval.indexer as indexer_module
+
+    monkeypatch.setattr(indexer_module, "FAISS_AVAILABLE", False)
+    manager = FAISSIndexManager(index_dir=tmp_path)
+    manager.build_and_save(
+        [{
+            "document_id": "revenue_record",
+            "text": "Quarterly revenue for the fiscal year was $10B.",
+        }],
+        app_id="finance_support",
+    )
+
+    results = manager.search(
+        "Company X revenue was $15B.",
+        threshold=0.65,
+        app_id="finance_support",
+    )
+
+    assert results
+    assert results[0]["document_id"] == "revenue_record"
+    assert results[0]["similarity"] >= 0.65

@@ -30,8 +30,8 @@ MODEL_PATH = BASE_DIR / "app" / "engine" / "risk_calibrator.joblib"
 
 class RiskEngine:
     """
-    Risk Engine compiling 16 safety features and executing a calibrated XGBoost
-    or fallback classifier to produce overall safety probability and severity.
+    Risk Engine compiling 16 features and executing a calibrated classifier
+    (XGBoost when installed, otherwise logistic regression) to estimate risk.
     """
     def __init__(self, model_path: str = str(MODEL_PATH)):
         self.model_path = model_path
@@ -41,12 +41,15 @@ class RiskEngine:
             try:
                 with open(metadata_path, "r", encoding="utf-8") as metadata_file:
                     self.model_metadata = json.load(metadata_file)
-                self.model_metadata.setdefault("provenance_status", "AVAILABLE")
+                # Metadata records what the trainer was told, not independent proof
+                # that the labels or dataset are valid.
+                declared_type = str(self.model_metadata.get("dataset_type", "unknown")).upper()
+                self.model_metadata.setdefault("provenance_status", f"DECLARED_{declared_type}")
             except (OSError, json.JSONDecodeError):
                 self.model_metadata = {"provenance_status": "INVALID_METADATA"}
         else:
             self.model_metadata = {"provenance_status": "MISSING"}
-        if self.model_metadata["provenance_status"] != "AVAILABLE":
+        if self.model_metadata["provenance_status"] != "VERIFIED":
             logging.warning(
                 "Risk model provenance metadata is %s; treat risk probabilities as experimental.",
                 self.model_metadata["provenance_status"],

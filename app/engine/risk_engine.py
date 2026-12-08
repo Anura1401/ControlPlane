@@ -88,7 +88,8 @@ class RiskEngine:
         injection: DetectorResult,
         truth: DetectorResult,
         verification_results: List[ClaimVerificationResult],
-        cost_anomaly: float
+        cost_anomaly: float,
+        action_validation: Dict[str, Any] | None = None,
     ) -> Dict[str, float]:
         """
         Gathers raw detector scores and context features, resolving them into
@@ -156,11 +157,9 @@ class RiskEngine:
                 tool_reversibility = 0.0  # reversible
                 tool_sensitivity = 0.2  # low
                 
-            # If permissions fail
-            user_perms = context.tool_call.user_permissions
-            # Check if role contains permission
-            if "admin" not in user_perms and tool_name in ("delete_record", "send_email"):
-                auth_status = 1.0  # unauthorized
+            # Authorization comes from ActionValidator, which uses the verified JWT principal.
+            if action_validation and action_validation.get("authorization_status") == "UNAUTHORIZED":
+                auth_status = 1.0
                 
         features["tool_impact"] = float(tool_impact)
         features["tool_reversibility"] = float(tool_reversibility)

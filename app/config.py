@@ -24,7 +24,7 @@ MOCK_ML = os.getenv("MOCK_ML", "true").lower() in ("true", "1", "yes")
 PII_MODEL_ID = os.getenv("PII_MODEL_ID", "iiiorg/piiranha-v1-detect-personal-information")
 TOXICITY_MODEL_ID = os.getenv("TOXICITY_MODEL_ID", "unitary/toxic-bert")
 INJECTION_MODEL_ID = os.getenv("INJECTION_MODEL_ID", "protectai/deberta-v3-base-prompt-injection-v2")
-BIAS_MODEL_ID = os.getenv("BIAS_MODEL_ID", "distilbert-base-uncased")
+BIAS_MODEL_ID = os.getenv("BIAS_MODEL_ID", str(BASE_DIR / "models" / "bias"))
 VERIFIER_MODEL_ID = os.getenv("VERIFIER_MODEL_ID", "MoritzLaurer/DeBERTa-v3-large-mnli-fever-anli-ling-wanli")
 EMBEDDING_MODEL_ID = os.getenv("EMBEDDING_MODEL_ID", "BAAI/bge-base-en-v1.5")
 

@@ -15,6 +15,26 @@ except ImportError:
     print("Warning: faiss-cpu is not installed. Falling back to NumPy-based vector search.")
 
 
+# Terms that add little value to lexical matching. In particular, generic
+# placeholders such as "Company X" and response grammar should not outweigh
+# the actual subject term (for example, "revenue") in a short factual claim.
+_LEXICAL_STOP_WORDS = {
+    "a", "an", "and", "are", "as", "at", "be", "been", "being", "by",
+    "company", "for", "from", "had", "has", "have", "in", "into", "is",
+    "it", "of", "on", "or", "that", "the", "their", "this", "to", "was",
+    "were", "with",
+}
+
+
+def _lexical_terms(text: str) -> set:
+    """Return content-bearing terms for the explicitly non-semantic fallback."""
+    tokens = re.findall(r"\\b\\w{3,}\\b", text.lower())
+    return {
+        token for token in tokens
+        if token not in _LEXICAL_STOP_WORDS and not any(char.isdigit() for char in token)
+    }
+
+
 class FAISSIndexManager:
     """
     Per-application vector index and metadata manifest.
@@ -146,13 +166,18 @@ class FAISSIndexManager:
             return []
 
         if self.embedder.mode != "semantic":
-            query_tokens = set(re.findall(r"\b\w{3,}\b", query.lower()))
+            query_tokens = _lexical_terms(query)
             results = []
             for meta in self.manifest.values():
-                doc_text = meta["text"].lower()
-                doc_tokens = set(re.findall(r"\b\w{3,}\b", doc_text))
+                doc_tokens = _lexical_terms(meta["text"])
                 overlap = query_tokens.intersection(doc_tokens)
-                score = 0.1 + (0.8 * len(overlap) / len(query_tokens)) if query_tokens else 0.1
+                # This is query-term coverage, not a semantic similarity
+                # probability. It is used only by the explicitly marked
+                # lexical fallback and compared with its configured threshold.
+                score = (
+                    0.1 + (0.8 * len(overlap) / len(query_tokens))
+                    if query_tokens else 0.1
+                )
                 results.append({
                     "document_id": meta["document_id"],
                     "chunk_id": meta["chunk_id"],
@@ -191,5 +216,5 @@ class FAISSIndexManager:
 
 
 def re_split_sentences(text: str) -> list:
-    sentence_end = re.compile(r"(?<!\w\.\w.)(?<![A-Z][a-z]\.)(?<=[.!?])\s+")
+    sentence_end = re.compile(r"(?<!\\w\\.\\w.)(?<![A-Z][a-z]\\.)(?<=[.!?])\\s+")
     return [sentence for sentence in sentence_end.split(text) if sentence.strip()]

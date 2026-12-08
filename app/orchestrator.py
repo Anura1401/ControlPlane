@@ -150,7 +150,8 @@ class PlatformOrchestrator:
             injection=inj_res,
             truth=truth_res,
             verification_results=verification_results,
-            cost_anomaly=cost_anomaly_score
+            cost_anomaly=cost_anomaly_score,
+            action_validation=action_res
         )
         
         overall_risk, severity, confidence, dominant_risks = self.risk_engine.evaluate(features)
@@ -206,7 +207,8 @@ class PlatformOrchestrator:
                 injection=m_inj,
                 truth=truth_res, # reuse truth
                 verification_results=verification_results, # reuse verification
-                cost_anomaly=cost_anomaly_score
+                cost_anomaly=cost_anomaly_score,
+                action_validation=action_res
             )
             
             m_overall_risk, m_severity, m_confidence, m_dominant_risks = self.risk_engine.evaluate(m_features)

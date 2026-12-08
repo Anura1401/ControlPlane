@@ -98,7 +98,8 @@ def main():
             "WARNING: constant training features cannot teach the classifier "
             f"how those signals affect risk: {constant_features}"
         )
-    if len(df) < 30 or y_class_counts := df["label"].value_counts().min() < 10:
+    class_counts = df["label"].value_counts()
+    if len(df) < 30 or int(class_counts.min()) < 10:
         raise ValueError(
             "Need at least 30 rows and at least 10 examples per class for this "
             "development training workflow."

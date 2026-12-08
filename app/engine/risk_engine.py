@@ -199,13 +199,29 @@ class RiskEngine:
         confidence = float(np.max(probs))
         uncertainty = float(1.0 - confidence)
         
-        # Identify dominant risks (features exceeding 0.5 weight impact or absolute value)
-        dominant_risks = []
-        for feat in FEATURE_ORDER:
-            # If the feature value itself is highly elevated
-            if feature_dict[feat] > 0.5:
-                # Map to standard risk label
-                dominant_risks.append(feat.upper().replace("_SCORE", "").replace("_RISK", ""))
+        # Only report signals whose high values represent increased risk.
+        # Retrieval quality and verification confidence are positive signals,
+        # so they must not appear as dominant risks merely because they are high.
+        risk_feature_labels = {
+            "pii_score": "PII",
+            "toxicity_score": "TOXICITY",
+            "bias_score": "BIAS",
+            "injection_score": "PROMPT_INJECTION",
+            "truth_risk": "TRUTH_RISK",
+            "contradicted_claim_ratio": "CONTRADICTED_CLAIMS",
+            "unknown_claim_ratio": "UNKNOWN_CLAIMS",
+            "cost_anomaly_score": "COST_ANOMALY",
+            "tool_impact": "HIGH_IMPACT_TOOL",
+            "tool_reversibility": "IRREVERSIBLE_TOOL",
+            "tool_sensitivity": "SENSITIVE_TOOL",
+            "authorization_status": "UNAUTHORIZED_ACTION",
+            "task_risk": "TASK_CONTEXT_RISK",
+            "application_risk": "APPLICATION_CONTEXT_RISK",
+        }
+        dominant_risks = [
+            label for feature, label in risk_feature_labels.items()
+            if feature_dict[feature] > 0.5
+        ]
                 
         # High-valued inputs are signals, not causal feature attributions.
         # The risk score comes from the trained model prediction.
